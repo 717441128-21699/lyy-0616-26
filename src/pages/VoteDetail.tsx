@@ -1,0 +1,627 @@
+import { useState, useEffect } from "react";
+import { useParams, useNavigate } from "react-router-dom";
+import { useStore } from "@/store/index";
+import type { VoteResult, VoteTopic, Ballot } from "@/types";
+import ResultChart from "@/components/ResultChart";
+import CommentSection from "@/components/CommentSection";
+import ProgressBar from "@/components/ProgressBar";
+import StatusBadge from "@/components/StatusBadge";
+import {
+  ArrowLeft,
+  Clock,
+  Eye,
+  EyeOff,
+  FileDown,
+  GripVertical,
+  Check,
+  Vote,
+  AlertTriangle,
+  Plus,
+  X,
+  RotateCcw,
+} from "lucide-react";
+import { formatDistanceToNow } from "date-fns/formatDistanceToNow";
+import { zhCN } from "date-fns/locale/zh-CN";
+import { DndContext, closestCenter } from "@dnd-kit/core";
+import {
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+  arrayMove,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+
+function computeResults(
+  topic: VoteTopic,
+  ballots: Ballot[]
+): VoteResult[] {
+  const topicBallots = ballots.filter((b) => b.topicId === topic.id);
+  const optionCount = topic.options.length;
+
+  const results = topic.options.map((option) => {
+    let totalWeightedVotes = 0;
+    let voteCount = 0;
+
+    for (const ballot of topicBallots) {
+      if (topic.rule.type === "ranked" && ballot.rankings) {
+        const rank = ballot.rankings[option.id];
+        if (rank !== undefined) {
+          totalWeightedVotes +=
+            (optionCount - rank + 1) * ballot.weight;
+          voteCount += 1;
+        }
+      } else {
+        if (ballot.choices.includes(option.id)) {
+          totalWeightedVotes += ballot.weight;
+          voteCount += 1;
+        }
+      }
+    }
+
+    return {
+      optionId: option.id,
+      optionText: option.text,
+      totalWeightedVotes,
+      voteCount,
+      percentage: 0,
+    };
+  });
+
+  const totalWeight = results.reduce(
+    (s, r) => s + r.totalWeightedVotes,
+    0
+  );
+  const withPct = results.map((r) => ({
+    ...r,
+    percentage:
+      totalWeight > 0
+        ? (r.totalWeightedVotes / totalWeight) * 100
+        : 0,
+  }));
+  withPct.sort((a, b) => b.totalWeightedVotes - a.totalWeightedVotes);
+  return withPct.map((r, i) => ({ ...r, rank: i + 1 }));
+}
+
+function SortableOption({
+  id,
+  text,
+  rank,
+}: {
+  id: string;
+  text: string;
+  rank: number;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+  } = useSortable({ id });
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      {...attributes}
+      {...listeners}
+      className="flex cursor-grab items-center gap-3 rounded-lg bg-slate-700 p-3 active:cursor-grabbing"
+    >
+      <GripVertical className="h-5 w-5 text-slate-500" />
+      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-500/20 text-xs font-bold text-amber-400">
+        {rank}
+      </span>
+      <span className="text-white">{text}</span>
+    </div>
+  );
+}
+
+export default function VoteDetail() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const {
+    voteTopics,
+    ballots,
+    addBallot,
+    updateTopic,
+    currentUserId,
+    members,
+    projects,
+  } = useStore();
+
+  const topic = voteTopics.find((t) => t.id === id);
+
+  const [now, setNow] = useState(Date.now());
+  const [selectedChoices, setSelectedChoices] = useState<string[]>(
+    []
+  );
+  const [rankedOrder, setRankedOrder] = useState<string[]>([]);
+  const [appendInput, setAppendInput] = useState("");
+  const [showAppendInput, setShowAppendInput] = useState(false);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (topic) {
+      setRankedOrder(topic.options.map((o) => o.id));
+    }
+  }, [topic]);
+
+  if (!topic) {
+    return (
+      <div
+        className="flex min-h-screen items-center justify-center bg-slate-900 text-slate-400"
+        style={{ fontFamily: "'DM Sans', sans-serif" }}
+      >
+        <p>投票不存在</p>
+      </div>
+    );
+  }
+
+  const userBallot = ballots.find(
+    (b) => b.topicId === topic.id && b.voterId === currentUserId
+  );
+  const hasVoted = !!userBallot;
+  const isActive = topic.status === "active";
+  const isClosed = topic.status === "closed";
+  const currentMember = members.find((m) => m.id === currentUserId);
+  const userWeight =
+    topic.weights.find((w) => w.memberId === currentUserId)?.weight ?? 1;
+
+  const project = projects.find((p) => p.id === topic.projectId);
+
+  const topicBallots = ballots.filter(
+    (b) => b.topicId === topic.id
+  );
+  const votedMemberIds = new Set(topicBallots.map((b) => b.voterId));
+  const totalVoters = topic.weights.length;
+  const votedCount = votedMemberIds.size;
+
+  const remaining = topic.deadline - now;
+  const isExpired = remaining <= 0;
+  const days = Math.floor(remaining / 86400000);
+  const hours = Math.floor((remaining % 86400000) / 3600000);
+  const minutes = Math.floor((remaining % 3600000) / 60000);
+  const seconds = Math.floor((remaining % 60000) / 1000);
+
+  const results = computeResults(topic, ballots);
+
+  const appendedSinceVote =
+    hasVoted && isActive
+      ? topic.options.filter(
+          (o) => o.isAppended && userBallot && o.addedAt > userBallot.votedAt
+        )
+      : [];
+
+  const toggleChoice = (optionId: string) => {
+    if (topic.rule.type === "single") {
+      setSelectedChoices([optionId]);
+    } else if (topic.rule.type === "multiple") {
+      const max = topic.rule.maxChoices ?? topic.options.length;
+      if (selectedChoices.includes(optionId)) {
+        setSelectedChoices(
+          selectedChoices.filter((c) => c !== optionId)
+        );
+      } else if (selectedChoices.length < max) {
+        setSelectedChoices([...selectedChoices, optionId]);
+      }
+    }
+  };
+
+  const handleDragEnd = (event: { active: { id: string | number }; over: { id: string | number } | null }) => {
+    const { active, over } = event;
+    if (over && active.id !== over.id) {
+      setRankedOrder((prev) => {
+        const oldIndex = prev.indexOf(active.id as string);
+        const newIndex = prev.indexOf(over.id as string);
+        return arrayMove(prev, oldIndex, newIndex);
+      });
+    }
+  };
+
+  const handleSubmitVote = () => {
+    let choices: string[];
+    let rankings: Record<string, number> | undefined;
+
+    if (topic.rule.type === "ranked") {
+      choices = rankedOrder;
+      rankings = {};
+      rankedOrder.forEach((id, i) => {
+        rankings![id] = i + 1;
+      });
+    } else {
+      choices = selectedChoices;
+    }
+
+    const ballot: Ballot = {
+      id: crypto.randomUUID(),
+      topicId: topic.id,
+      voterId: currentUserId,
+      voterName: currentMember?.name ?? "Unknown",
+      choices,
+      weight: userWeight,
+      votedAt: Date.now(),
+      ...(rankings ? { rankings } : {}),
+    };
+
+    addBallot(ballot);
+  };
+
+  const handleWithdraw = () => {
+    useStore.setState((state) => ({
+      ballots: state.ballots.filter(
+        (b) =>
+          !(b.topicId === topic.id && b.voterId === currentUserId)
+      ),
+    }));
+  };
+
+  const handleAppendOption = () => {
+    if (!appendInput.trim()) return;
+    const newOption = {
+      id: crypto.randomUUID(),
+      text: appendInput.trim(),
+      order: topic.options.length + 1,
+      addedAt: Date.now(),
+      isAppended: true,
+    };
+    updateTopic(topic.id, {
+      options: [...topic.options, newOption],
+    });
+    setAppendInput("");
+    setShowAppendInput(false);
+  };
+
+  const canShowResults = isClosed || (isActive && topic.visibility === "public");
+
+  const optionTextMap = new Map(
+    topic.options.map((o) => [o.id, o.text])
+  );
+
+  return (
+    <div
+      className="min-h-screen bg-slate-900 text-white"
+      style={{ fontFamily: "'DM Sans', sans-serif" }}
+    >
+      <div className="mx-auto max-w-3xl px-4 py-6">
+        <div className="mb-6 flex items-center gap-3">
+          <button
+            onClick={() => navigate(-1)}
+            className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <div className="flex-1">
+            <h1
+              className="text-2xl font-bold"
+              style={{ fontFamily: "'Outfit', sans-serif" }}
+            >
+              {topic.title}
+            </h1>
+          </div>
+          <StatusBadge status={topic.status} />
+        </div>
+
+        <div className="mb-4 flex items-center gap-4 text-sm text-slate-400">
+          <span className="flex items-center gap-1">
+            <Vote className="h-4 w-4" />
+            {topic.rule.type === "single"
+              ? "单选"
+              : topic.rule.type === "multiple"
+                ? `多选（最多${topic.rule.maxChoices}项）`
+                : "排序投票"}
+          </span>
+          <span className="flex items-center gap-1">
+            {topic.visibility === "public" ? (
+              <>
+                <Eye className="h-4 w-4" /> 公开
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-4 w-4" /> 匿名
+              </>
+            )}
+          </span>
+        </div>
+
+        {topic.description && (
+          <p className="mb-4 text-slate-300">{topic.description}</p>
+        )}
+
+        {topic.attachments.length > 0 && (
+          <div className="mb-4 space-y-2">
+            {topic.attachments.map((a) => (
+              <a
+                key={a.id}
+                href={a.url}
+                className="flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-2 text-sm text-amber-400 transition hover:bg-slate-700"
+              >
+                <FileDown className="h-4 w-4" />
+                {a.name}
+              </a>
+            ))}
+          </div>
+        )}
+
+        <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+          {project && (
+            <span
+              className="rounded-full px-2.5 py-0.5 text-xs font-medium"
+              style={{
+                backgroundColor: project.color + "20",
+                color: project.color,
+              }}
+            >
+              {project.name}
+            </span>
+          )}
+          {topic.tags.map((t) => (
+            <span
+              key={t}
+              className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs text-amber-400"
+            >
+              {t}
+            </span>
+          ))}
+        </div>
+
+        {isActive && !isExpired && (
+          <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+            <div className="flex items-center gap-2 text-amber-400">
+              <Clock className="h-5 w-5" />
+              <span className="font-medium">
+                剩余 {days > 0 ? `${days}天 ` : ""}
+                {hours}时 {minutes}分 {seconds}秒
+              </span>
+            </div>
+          </div>
+        )}
+        {isClosed && (
+          <div className="mb-4 text-sm text-slate-500">
+            截止于{" "}
+            {formatDistanceToNow(topic.deadline, {
+              addSuffix: true,
+              locale: zhCN,
+            })}
+          </div>
+        )}
+
+        <div className="mb-6">
+          <ProgressBar current={votedCount} total={totalVoters} />
+          <p className="mt-1 text-sm text-slate-400">
+            已投 {votedCount} / 总 {totalVoters} 人
+          </p>
+        </div>
+
+        {appendedSinceVote.length > 0 && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-4 py-3 text-sm text-yellow-400">
+            <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+            <span>
+              新增选项提示：发起人追加了新选项，您可以撤回投票后重新投票
+            </span>
+          </div>
+        )}
+
+        {isActive && !hasVoted && !isExpired && (
+          <div className="mb-6">
+            <h3
+              className="mb-3 text-lg font-bold"
+              style={{ fontFamily: "'Outfit', sans-serif" }}
+            >
+              投票
+            </h3>
+
+            {topic.rule.type === "single" && (
+              <div className="space-y-2">
+                {topic.options.map((opt) => (
+                  <button
+                    key={opt.id}
+                    onClick={() => toggleChoice(opt.id)}
+                    className={`flex w-full items-center gap-3 rounded-lg border px-4 py-3 text-left transition ${
+                      selectedChoices.includes(opt.id)
+                        ? "border-amber-500 bg-amber-500/10"
+                        : "border-slate-600 bg-slate-800 hover:border-slate-500"
+                    }`}
+                  >
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-full border-2 ${
+                        selectedChoices.includes(opt.id)
+                          ? "border-amber-500 bg-amber-500"
+                          : "border-slate-500"
+                      }`}
+                    >
+                      {selectedChoices.includes(opt.id) && (
+                        <Check className="h-3 w-3 text-slate-900" />
+                      )}
+                    </span>
+                    <span className="text-white">{opt.text}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {topic.rule.type === "multiple" && (
+              <div className="space-y-2">
+                {topic.options.map((opt) => (
+                  <button
+                    key={opt.id}
+                    onClick={() => toggleChoice(opt.id)}
+                    className={`flex w-full items-center gap-3 rounded-lg border px-4 py-3 text-left transition ${
+                      selectedChoices.includes(opt.id)
+                        ? "border-amber-500 bg-amber-500/10"
+                        : "border-slate-600 bg-slate-800 hover:border-slate-500"
+                    }`}
+                  >
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded border-2 ${
+                        selectedChoices.includes(opt.id)
+                          ? "border-amber-500 bg-amber-500"
+                          : "border-slate-500"
+                      }`}
+                    >
+                      {selectedChoices.includes(opt.id) && (
+                        <Check className="h-3 w-3 text-slate-900" />
+                      )}
+                    </span>
+                    <span className="text-white">{opt.text}</span>
+                  </button>
+                ))}
+                <p className="text-xs text-slate-500">
+                  已选 {selectedChoices.length}/{topic.rule.maxChoices ?? topic.options.length}
+                </p>
+              </div>
+            )}
+
+            {topic.rule.type === "ranked" && (
+              <DndContext
+                collisionDetection={closestCenter}
+                onDragEnd={handleDragEnd}
+              >
+                <SortableContext
+                  items={rankedOrder}
+                  strategy={verticalListSortingStrategy}
+                >
+                  <div className="space-y-2">
+                    {rankedOrder.map((id, i) => (
+                      <SortableOption
+                        key={id}
+                        id={id}
+                        text={optionTextMap.get(id) ?? ""}
+                        rank={i + 1}
+                      />
+                    ))}
+                  </div>
+                </SortableContext>
+              </DndContext>
+            )}
+
+            <div className="mt-4 flex items-center gap-3">
+              <button
+                onClick={handleSubmitVote}
+                disabled={
+                  topic.rule.type === "ranked"
+                    ? rankedOrder.length === 0
+                    : selectedChoices.length === 0
+                }
+                className="rounded-lg bg-amber-500 px-6 py-2.5 font-bold text-slate-900 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                提交投票
+              </button>
+              <span className="text-sm text-slate-400">
+                您的投票权重: {userWeight}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {hasVoted && isActive && (
+          <div className="mb-6 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
+            <div className="flex items-center gap-2 text-emerald-400">
+              <Check className="h-5 w-5" />
+              <span className="font-medium">您已投票</span>
+            </div>
+            {topic.visibility === "public" && userBallot && (
+              <div className="mt-2 text-sm text-slate-300">
+                <p>
+                  您的选择：
+                  {userBallot.choices
+                    .map((c) => optionTextMap.get(c) ?? c)
+                    .join("、")}
+                </p>
+              </div>
+            )}
+            {topic.visibility === "anonymous" && (
+              <p className="mt-2 text-sm text-slate-400">
+                感谢您的投票，结果将在截止后公布
+              </p>
+            )}
+            <button
+              onClick={handleWithdraw}
+              className="mt-3 flex items-center gap-1 rounded-lg border border-slate-600 px-3 py-1.5 text-xs text-slate-400 transition hover:bg-slate-700 hover:text-white"
+            >
+              <RotateCcw className="h-3 w-3" /> 撤回投票
+            </button>
+          </div>
+        )}
+
+        {canShowResults && (
+          <div className="mb-6 rounded-xl border border-slate-700 bg-slate-800/60 p-5">
+            <h3
+              className="mb-4 text-lg font-bold"
+              style={{ fontFamily: "'Outfit', sans-serif" }}
+            >
+              投票结果
+            </h3>
+            <ResultChart
+              results={results}
+              visibility={topic.visibility}
+              isClosed={isClosed}
+              totalVoters={totalVoters}
+              votedCount={votedCount}
+            />
+          </div>
+        )}
+
+        {topic.allowAppend &&
+          topic.createdBy === currentUserId &&
+          isActive && (
+            <div className="mb-6">
+              {!showAppendInput ? (
+                <button
+                  onClick={() => setShowAppendInput(true)}
+                  className="flex items-center gap-2 rounded-lg border border-dashed border-slate-600 px-4 py-2.5 text-sm text-slate-400 transition hover:border-amber-500 hover:text-amber-400"
+                >
+                  <Plus className="h-4 w-4" /> 追加选项
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    value={appendInput}
+                    onChange={(e) => setAppendInput(e.target.value)}
+                    placeholder="输入新选项"
+                    className="flex-1 rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white placeholder-slate-500 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500/50"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleAppendOption();
+                    }}
+                  />
+                  <button
+                    onClick={handleAppendOption}
+                    disabled={!appendInput.trim()}
+                    className="rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-medium text-slate-900 transition hover:bg-amber-400 disabled:opacity-40"
+                  >
+                    确认
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowAppendInput(false);
+                      setAppendInput("");
+                    }}
+                    className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-700"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+        <div className="rounded-xl border border-slate-700 bg-slate-800/60">
+          <h3
+            className="border-b border-slate-700 px-5 py-3 text-lg font-bold"
+            style={{ fontFamily: "'Outfit', sans-serif" }}
+          >
+            评论区
+          </h3>
+          <CommentSection topicId={topic.id} />
+        </div>
+      </div>
+    </div>
+  );
+}

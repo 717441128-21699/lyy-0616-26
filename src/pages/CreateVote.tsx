@@ -1,0 +1,631 @@
+import { useState, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
+import { useStore } from "@/store/index";
+import type { VoteRule, Visibility, WeightConfig, VoteTopic } from "@/types";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  X,
+  Vote,
+  Eye,
+  EyeOff,
+  ListOrdered,
+  CheckCircle,
+  FileText,
+  Settings,
+  Clock,
+  User,
+  ToggleLeft,
+} from "lucide-react";
+import { format } from "date-fns";
+
+const STEPS = ["基本信息", "选项设置", "规则配置", "确认发布"];
+const STEP_ICONS = [FileText, Vote, Settings, CheckCircle];
+
+export default function CreateVote() {
+  const navigate = useNavigate();
+  const { projects, members, addTopic, currentUserId } = useStore();
+
+  const [step, setStep] = useState(1);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState("");
+  const [options, setOptions] = useState<{ id: string; text: string }[]>([
+    { id: crypto.randomUUID(), text: "" },
+    { id: crypto.randomUUID(), text: "" },
+  ]);
+  const [allowAppend, setAllowAppend] = useState(false);
+  const [voteType, setVoteType] = useState<VoteRule["type"]>("single");
+  const [maxChoices, setMaxChoices] = useState(2);
+  const [visibility, setVisibility] = useState<Visibility>("public");
+  const [weights, setWeights] = useState<WeightConfig[]>(
+    members.map((m) => ({ memberId: m.id, name: m.name, weight: m.defaultWeight }))
+  );
+  const [deadline, setDeadline] = useState("");
+
+  const validOptions = useMemo(
+    () => options.filter((o) => o.text.trim()),
+    [options]
+  );
+
+  const canProceed = useMemo(() => {
+    if (step === 1) return title.trim().length > 0;
+    if (step === 2) return validOptions.length >= 2;
+    if (step === 3)
+      return deadline !== "" && new Date(deadline).getTime() > Date.now();
+    return true;
+  }, [step, title, validOptions, deadline]);
+
+  const addTag = () => {
+    const t = tagInput.trim();
+    if (t && !tags.includes(t)) {
+      setTags([...tags, t]);
+      setTagInput("");
+    }
+  };
+
+  const removeTag = (t: string) => setTags(tags.filter((tag) => tag !== t));
+
+  const addOptionField = () =>
+    setOptions([...options, { id: crypto.randomUUID(), text: "" }]);
+
+  const removeOptionField = (id: string) => {
+    if (options.length > 2) setOptions(options.filter((o) => o.id !== id));
+  };
+
+  const updateOptionText = (id: string, text: string) =>
+    setOptions(options.map((o) => (o.id === id ? { ...o, text } : o)));
+
+  const updateWeight = (memberId: string, weight: number) =>
+    setWeights(
+      weights.map((w) => (w.memberId === memberId ? { ...w, weight } : w))
+    );
+
+  const buildTopic = (status: VoteTopic["status"]): VoteTopic => ({
+    id: crypto.randomUUID(),
+    title: title.trim(),
+    description: description.trim(),
+    options: validOptions.map((o, i) => ({
+      id: o.id,
+      text: o.text.trim(),
+      order: i + 1,
+      addedAt: Date.now(),
+      isAppended: false,
+    })),
+    rule:
+      voteType === "multiple"
+        ? { type: "multiple", maxChoices }
+        : { type: voteType },
+    visibility,
+    weights,
+    deadline: new Date(deadline).getTime(),
+    createdAt: Date.now(),
+    createdBy: currentUserId,
+    projectId,
+    tags,
+    attachments: [],
+    status,
+    allowAppend,
+  });
+
+  const handlePublish = () => {
+    addTopic(buildTopic("active"));
+    navigate("/");
+  };
+
+  const handleDraft = () => {
+    addTopic(buildTopic("draft"));
+    navigate("/");
+  };
+
+  return (
+    <div
+      className="min-h-screen bg-slate-900 px-4 py-8 text-white"
+      style={{ fontFamily: "'DM Sans', sans-serif" }}
+    >
+      <div className="mx-auto max-w-2xl">
+        <div className="mb-8 flex items-center justify-between">
+          {STEPS.map((label, i) => {
+            const s = i + 1;
+            const Icon = STEP_ICONS[i];
+            const active = step === s;
+            const done = step > s;
+            return (
+              <div key={s} className="flex flex-1 items-center">
+                <div className="flex flex-col items-center">
+                  <div
+                    className={`flex h-10 w-10 items-center justify-center rounded-full border-2 transition ${
+                      done
+                        ? "border-emerald-500 bg-emerald-500"
+                        : active
+                          ? "border-amber-500 bg-amber-500/20"
+                          : "border-slate-600 bg-slate-800"
+                    }`}
+                  >
+                    {done ? (
+                      <CheckCircle className="h-5 w-5 text-white" />
+                    ) : (
+                      <Icon
+                        className={`h-5 w-5 ${active ? "text-amber-400" : "text-slate-500"}`}
+                      />
+                    )}
+                  </div>
+                  <span
+                    className={`mt-1 text-xs ${active ? "text-amber-400" : done ? "text-emerald-400" : "text-slate-500"}`}
+                  >
+                    {label}
+                  </span>
+                </div>
+                {i < 3 && (
+                  <div
+                    className={`mx-2 h-0.5 flex-1 ${step > s ? "bg-emerald-500" : "bg-slate-700"}`}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="rounded-xl border border-slate-700 bg-slate-800/60 p-6">
+          {step === 1 && (
+            <div className="space-y-5">
+              <h2
+                className="text-xl font-bold"
+                style={{ fontFamily: "'Outfit', sans-serif" }}
+              >
+                基本信息
+              </h2>
+              <div>
+                <label className="mb-1 block text-sm text-slate-400">
+                  议题标题
+                </label>
+                <input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="输入投票标题"
+                  className="w-full rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white placeholder-slate-500 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500/50"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm text-slate-400">
+                  议题描述
+                </label>
+                <textarea
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  rows={4}
+                  placeholder="描述投票背景和目的"
+                  className="w-full resize-none rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white placeholder-slate-500 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500/50"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm text-slate-400">
+                  所属项目
+                </label>
+                <select
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white outline-none focus:border-amber-500"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-sm text-slate-400">
+                  标签
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={tagInput}
+                    onChange={(e) => setTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addTag();
+                      }
+                    }}
+                    placeholder="输入标签"
+                    className="flex-1 rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white placeholder-slate-500 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500/50"
+                  />
+                  <button
+                    onClick={addTag}
+                    className="rounded-lg bg-amber-500/20 px-3 py-2 text-amber-400 transition hover:bg-amber-500/30"
+                  >
+                    <Plus className="h-5 w-5" />
+                  </button>
+                </div>
+                {tags.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {tags.map((t) => (
+                      <span
+                        key={t}
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-3 py-1 text-sm text-amber-400"
+                      >
+                        {t}
+                        <button onClick={() => removeTag(t)}>
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="space-y-5">
+              <h2
+                className="text-xl font-bold"
+                style={{ fontFamily: "'Outfit', sans-serif" }}
+              >
+                选项设置
+              </h2>
+              <div className="space-y-3">
+                {options.map((opt, i) => (
+                  <div key={opt.id} className="flex items-center gap-2">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-700 text-sm text-slate-400">
+                      {i + 1}
+                    </span>
+                    <input
+                      value={opt.text}
+                      onChange={(e) => updateOptionText(opt.id, e.target.value)}
+                      placeholder={`选项 ${i + 1}`}
+                      className="flex-1 rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white placeholder-slate-500 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500/50"
+                    />
+                    {options.length > 2 && (
+                      <button
+                        onClick={() => removeOptionField(opt.id)}
+                        className="rounded-lg p-2 text-slate-500 transition hover:bg-red-500/20 hover:text-red-400"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <button
+                onClick={addOptionField}
+                className="flex items-center gap-2 rounded-lg border border-dashed border-slate-600 px-4 py-2.5 text-sm text-slate-400 transition hover:border-amber-500 hover:text-amber-400"
+              >
+                <Plus className="h-4 w-4" /> 添加选项
+              </button>
+              <div className="flex items-center justify-between rounded-lg bg-slate-700/50 px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <ToggleLeft className="h-5 w-5 text-slate-400" />
+                  <span className="text-sm text-slate-300">允许追加选项</span>
+                </div>
+                <button
+                  onClick={() => setAllowAppend(!allowAppend)}
+                  className={`relative h-6 w-11 rounded-full transition ${allowAppend ? "bg-emerald-500" : "bg-slate-600"}`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-transform ${allowAppend ? "left-[22px]" : "left-0.5"}`}
+                  />
+                </button>
+              </div>
+              {validOptions.length < 2 && (
+                <p className="text-sm text-red-400">至少需要2个选项</p>
+              )}
+            </div>
+          )}
+
+          {step === 3 && (
+            <div className="space-y-5">
+              <h2
+                className="text-xl font-bold"
+                style={{ fontFamily: "'Outfit', sans-serif" }}
+              >
+                规则配置
+              </h2>
+              <div>
+                <label className="mb-2 block text-sm text-slate-400">
+                  投票类型
+                </label>
+                <div className="grid grid-cols-3 gap-3">
+                  {(
+                    [
+                      { value: "single" as const, icon: Vote, label: "单选" },
+                      {
+                        value: "multiple" as const,
+                        icon: ListOrdered,
+                        label: "多选",
+                      },
+                      {
+                        value: "ranked" as const,
+                        icon: ListOrdered,
+                        label: "排序投票",
+                      },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.value}
+                      onClick={() => setVoteType(t.value)}
+                      className={`flex flex-col items-center gap-2 rounded-lg border p-4 transition ${
+                        voteType === t.value
+                          ? "border-amber-500 bg-amber-500/10 text-amber-400"
+                          : "border-slate-600 bg-slate-700/50 text-slate-400 hover:border-slate-500"
+                      }`}
+                    >
+                      <t.icon className="h-6 w-6" />
+                      <span className="text-sm">{t.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {voteType === "multiple" && (
+                <div>
+                  <label className="mb-1 block text-sm text-slate-400">
+                    最多可选数
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={validOptions.length}
+                    value={maxChoices}
+                    onChange={(e) =>
+                      setMaxChoices(
+                        Math.min(
+                          Math.max(2, Number(e.target.value)),
+                          validOptions.length
+                        )
+                      )
+                    }
+                    className="w-32 rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white outline-none focus:border-amber-500"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="mb-2 block text-sm text-slate-400">
+                  可见性
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  {(
+                    [
+                      {
+                        value: "public" as const,
+                        icon: Eye,
+                        label: "公开票",
+                        desc: "所有人可见投票详情",
+                      },
+                      {
+                        value: "anonymous" as const,
+                        icon: EyeOff,
+                        label: "匿名票",
+                        desc: "投票内容不公开",
+                      },
+                    ] as const
+                  ).map((v) => (
+                    <button
+                      key={v.value}
+                      onClick={() => setVisibility(v.value)}
+                      className={`flex flex-col items-center gap-1 rounded-lg border p-4 transition ${
+                        visibility === v.value
+                          ? "border-amber-500 bg-amber-500/10 text-amber-400"
+                          : "border-slate-600 bg-slate-700/50 text-slate-400 hover:border-slate-500"
+                      }`}
+                    >
+                      <v.icon className="h-6 w-6" />
+                      <span className="text-sm font-medium">{v.label}</span>
+                      <span className="text-xs text-slate-500">{v.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="mb-2 block text-sm text-slate-400">
+                  投票权重
+                </label>
+                <div className="overflow-hidden rounded-lg border border-slate-600">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="bg-slate-700/50">
+                        <th className="px-4 py-2 text-left text-slate-400">
+                          <User className="mr-1 inline h-4 w-4" />
+                          成员
+                        </th>
+                        <th className="px-4 py-2 text-right text-slate-400">
+                          权重
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {weights.map((w) => (
+                        <tr
+                          key={w.memberId}
+                          className="border-t border-slate-700"
+                        >
+                          <td className="px-4 py-2 text-white">{w.name}</td>
+                          <td className="px-4 py-2 text-right">
+                            <input
+                              type="number"
+                              step={0.5}
+                              min={0.5}
+                              value={w.weight}
+                              onChange={(e) =>
+                                updateWeight(
+                                  w.memberId,
+                                  Math.max(0.5, Number(e.target.value))
+                                )
+                              }
+                              className="w-20 rounded border border-slate-600 bg-slate-700 px-2 py-1 text-right text-white outline-none focus:border-amber-500"
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-sm text-slate-400">
+                  <Clock className="mr-1 inline h-4 w-4" />
+                  截止时间
+                </label>
+                <input
+                  type="datetime-local"
+                  value={deadline}
+                  onChange={(e) => setDeadline(e.target.value)}
+                  className="w-full rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white outline-none focus:border-amber-500"
+                />
+                {deadline &&
+                  new Date(deadline).getTime() <= Date.now() && (
+                    <p className="mt-1 text-sm text-red-400">
+                      截止时间必须在未来
+                    </p>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {step === 4 && (
+            <div className="space-y-5">
+              <h2
+                className="text-xl font-bold"
+                style={{ fontFamily: "'Outfit', sans-serif" }}
+              >
+                确认发布
+              </h2>
+              <div className="space-y-4 rounded-lg bg-slate-700/50 p-4">
+                <div>
+                  <span className="text-sm text-slate-400">标题：</span>
+                  <span className="text-white">{title}</span>
+                </div>
+                {description && (
+                  <div>
+                    <span className="text-sm text-slate-400">描述：</span>
+                    <span className="text-slate-300">{description}</span>
+                  </div>
+                )}
+                <div>
+                  <span className="text-sm text-slate-400">项目：</span>
+                  <span className="text-white">
+                    {projects.find((p) => p.id === projectId)?.name}
+                  </span>
+                </div>
+                {tags.length > 0 && (
+                  <div>
+                    <span className="text-sm text-slate-400">标签：</span>
+                    {tags.map((t) => (
+                      <span
+                        key={t}
+                        className="mr-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-xs text-amber-400"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div>
+                  <span className="text-sm text-slate-400">选项：</span>
+                  <span className="text-white">
+                    {validOptions.map((o) => o.text).join("、")}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-sm text-slate-400">规则：</span>
+                  <span className="text-white">
+                    {voteType === "single"
+                      ? "单选"
+                      : voteType === "multiple"
+                        ? `多选（最多${maxChoices}项）`
+                        : "排序投票"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-sm text-slate-400">可见性：</span>
+                  <span className="text-white">
+                    {visibility === "public" ? "公开票" : "匿名票"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-sm text-slate-400">截止：</span>
+                  <span className="text-white">
+                    {format(new Date(deadline), "yyyy-MM-dd HH:mm")}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-sm text-slate-400">允许追加：</span>
+                  <span className="text-white">
+                    {allowAppend ? "是" : "否"}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-600 bg-slate-800 p-4">
+                <h3
+                  className="mb-3 text-sm font-bold text-slate-400"
+                  style={{ fontFamily: "'Outfit', sans-serif" }}
+                >
+                  投票预览
+                </h3>
+                <div className="space-y-2">
+                  <h4
+                    className="text-lg font-bold text-white"
+                    style={{ fontFamily: "'Outfit', sans-serif" }}
+                  >
+                    {title}
+                  </h4>
+                  <p className="text-sm text-slate-400">{description}</p>
+                  <div className="space-y-2 pt-2">
+                    {validOptions.map((o, i) => (
+                      <div
+                        key={o.id}
+                        className="flex items-center gap-3 rounded-lg border border-slate-600 bg-slate-700/50 px-4 py-2.5"
+                      >
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full border border-slate-500 text-xs text-slate-500" />
+                        <span className="text-sm text-white">
+                          {o.text || `选项 ${i + 1}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="flex gap-3">
+                <button
+                  onClick={handlePublish}
+                  className="flex-1 rounded-lg bg-amber-500 py-3 text-lg font-bold text-slate-900 transition hover:bg-amber-400"
+                  style={{ fontFamily: "'Outfit', sans-serif" }}
+                >
+                  发布投票
+                </button>
+                <button
+                  onClick={handleDraft}
+                  className="rounded-lg border border-slate-600 px-6 py-3 text-slate-300 transition hover:bg-slate-700"
+                >
+                  保存草稿
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {step < 4 && (
+          <div className="mt-6 flex justify-between">
+            <button
+              onClick={() => setStep(step - 1)}
+              disabled={step === 1}
+              className="flex items-center gap-1 rounded-lg border border-slate-600 px-4 py-2 text-slate-300 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-30"
+            >
+              <ChevronLeft className="h-4 w-4" /> 上一步
+            </button>
+            <button
+              onClick={() => setStep(step + 1)}
+              disabled={!canProceed}
+              className="flex items-center gap-1 rounded-lg bg-amber-500 px-4 py-2 font-medium text-slate-900 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              下一步 <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
