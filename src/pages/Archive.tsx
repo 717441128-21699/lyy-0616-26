@@ -11,6 +11,8 @@ import {
   CheckCircle,
   XCircle,
   Filter,
+  FileEdit,
+  ClipboardList,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns/formatDistanceToNow";
 import { zhCN } from "date-fns/locale/zh-CN";
@@ -18,6 +20,7 @@ import { zhCN } from "date-fns/locale/zh-CN";
 type TimeRange = "7" | "30" | "90" | "all";
 type RuleFilter = "all" | "single" | "multiple" | "ranked";
 type ValidityFilter = "all" | "valid" | "invalid";
+type ConclusionFilter = "all" | "passed" | "rejected" | "inconclusive";
 
 export default function Archive() {
   const { voteTopics, ballots, projects, getVoteValidity, duplicateTopicAsDraft } = useStore();
@@ -28,7 +31,7 @@ export default function Archive() {
   const [timeRange, setTimeRange] = useState<TimeRange>("all");
   const [ruleFilter, setRuleFilter] = useState<RuleFilter>("all");
   const [validityFilter, setValidityFilter] = useState<ValidityFilter>("all");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [conclusionFilter, setConclusionFilter] = useState<ConclusionFilter>("all");
 
   const closedTopics = voteTopics.filter((t) => t.status === "closed");
 
@@ -40,8 +43,18 @@ export default function Archive() {
   const filteredTopics = useMemo(() => {
     const now = Date.now();
     const DAY = 86400000;
+    const sq = searchQuery.toLowerCase();
     return closedTopics.filter((t) => {
-      if (searchQuery && !t.title.toLowerCase().includes(searchQuery.toLowerCase())) return false;
+      if (searchQuery) {
+        const titleMatch = t.title.toLowerCase().includes(sq);
+        const descMatch = t.description.toLowerCase().includes(sq);
+        const tagsMatch = t.tags.some((tag) => tag.toLowerCase().includes(sq));
+        const notesMatch = t.decisionRecord?.notes?.toLowerCase().includes(sq);
+        const summaryMatch = t.decisionRecord?.summary?.toLowerCase().includes(sq);
+        const reasonsMatch = t.decisionRecord?.reasons?.join(" ").toLowerCase().includes(sq);
+        const ownerMatch = t.decisionRecord?.ownerName?.toLowerCase().includes(sq);
+        if (!titleMatch && !descMatch && !tagsMatch && !notesMatch && !summaryMatch && !reasonsMatch && !ownerMatch) return false;
+      }
       if (projectFilter !== "all" && t.projectId !== projectFilter) return false;
       if (tagFilter && !t.tags.includes(tagFilter)) return false;
       if (timeRange !== "all") {
@@ -54,9 +67,12 @@ export default function Archive() {
         if (validityFilter === "valid" && !validity.overallValid) return false;
         if (validityFilter === "invalid" && validity.overallValid) return false;
       }
+      if (conclusionFilter !== "all") {
+        if (!t.decisionRecord || t.decisionRecord.conclusion !== conclusionFilter) return false;
+      }
       return true;
     });
-  }, [closedTopics, searchQuery, projectFilter, tagFilter, timeRange, ruleFilter, validityFilter, getVoteValidity]);
+  }, [closedTopics, searchQuery, projectFilter, tagFilter, timeRange, ruleFilter, validityFilter, conclusionFilter, getVoteValidity]);
 
   const getWinner = (topicId: string) => {
     const topic = voteTopics.find((t) => t.id === topicId);
@@ -108,11 +124,17 @@ export default function Archive() {
     { value: "invalid", label: "无效决策" },
   ];
 
+  const conclusionFilters: { value: ConclusionFilter; label: string; icon: string }[] = [
+    { value: "all", label: "全部结论", icon: "" },
+    { value: "passed", label: "通过", icon: "✓" },
+    { value: "rejected", label: "否决", icon: "✗" },
+    { value: "inconclusive", label: "待定", icon: "—" },
+  ];
+
   const handleDuplicate = (topicId: string) => {
-    const newId = duplicateTopicAsDraft(topicId);
-    if (newId) {
-      setCopiedId(topicId);
-      setTimeout(() => setCopiedId(null), 2000);
+    const newDraftId = duplicateTopicAsDraft(topicId);
+    if (newDraftId) {
+      navigate(`/create?draftId=${newDraftId}`);
     }
   };
 
@@ -135,7 +157,7 @@ export default function Archive() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索投票标题..."
+              placeholder="搜索标题、描述、标签或决策备注..."
               className="w-full rounded-lg border border-slate-700 bg-slate-800 py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500/50"
             />
           </div>
@@ -209,6 +231,29 @@ export default function Archive() {
             ))}
           </div>
 
+          <div className="flex items-center gap-2">
+            <ClipboardList className="h-4 w-4 text-slate-500" />
+            {conclusionFilters.map((cf) => (
+              <button
+                key={cf.value}
+                onClick={() => setConclusionFilter(cf.value)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  conclusionFilter === cf.value
+                    ? cf.value === "passed"
+                      ? "bg-emerald-500 text-slate-900"
+                      : cf.value === "rejected"
+                        ? "bg-red-500 text-white"
+                        : cf.value === "inconclusive"
+                          ? "bg-slate-500 text-white"
+                          : "bg-amber-500 text-slate-900"
+                    : "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                }`}
+              >
+                {cf.icon ? `${cf.icon} ` : ""}{cf.label}
+              </button>
+            ))}
+          </div>
+
           {allTags.length > 0 && (
             <div className="flex items-center gap-2">
               <Tag className="h-4 w-4 text-slate-500" />
@@ -238,12 +283,19 @@ export default function Archive() {
               const voteCount = getVoteCount(topic.id);
               const project = getProject(topic.projectId);
               const validity = getVoteValidity(topic.id);
-              const isCopied = copiedId === topic.id;
+              const dr = topic.decisionRecord;
               const ruleLabel = topic.rule.type === "single"
                 ? "单选"
                 : topic.rule.type === "multiple"
                   ? "多选"
                   : "排序投票";
+              const conclusionBadge = dr
+                ? dr.conclusion === "passed"
+                  ? { text: "✓ 通过", className: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" }
+                  : dr.conclusion === "rejected"
+                    ? { text: "✗ 否决", className: "bg-red-500/20 text-red-400 border-red-500/30" }
+                    : { text: "— 待定", className: "bg-slate-500/20 text-slate-400 border-slate-500/30" }
+                : null;
               return (
                 <div
                   key={topic.id}
@@ -299,7 +351,28 @@ export default function Archive() {
                         无效
                       </span>
                     )}
+                    {conclusionBadge && (
+                      <span className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${conclusionBadge.className}`}>
+                        {conclusionBadge.text}
+                      </span>
+                    )}
                   </div>
+
+                  {dr && (
+                    <div className="mt-3 rounded-lg border border-slate-700/50 bg-slate-900/40 p-3">
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-xs font-medium text-slate-400">决策备注</span>
+                      </div>
+                      {dr.notes && (
+                        <p className="text-xs text-slate-300">
+                          {dr.notes.length > 80 ? dr.notes.slice(0, 80) + "..." : dr.notes}
+                        </p>
+                      )}
+                      {dr.ownerName && (
+                        <p className="mt-1.5 text-xs text-slate-500">负责人：{dr.ownerName}</p>
+                      )}
+                    </div>
+                  )}
 
                   <div className="mt-3 flex items-center justify-between border-t border-slate-700/50 pt-3">
                     <div className="flex items-center gap-4 text-xs text-slate-500">
@@ -319,23 +392,26 @@ export default function Archive() {
                           <span className="font-medium">{winner.text}</span>
                         </div>
                       )}
-                      {isCopied ? (
-                        <span className="flex items-center gap-1 text-xs font-medium text-emerald-400">
-                          <CheckCircle className="h-3.5 w-3.5" />
-                          已复制为草稿
-                        </span>
-                      ) : (
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            handleDuplicate(topic.id);
-                          }}
-                          className="flex items-center gap-1 text-xs font-medium text-slate-400 transition-colors hover:text-amber-400"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          复制为草稿
-                        </button>
-                      )}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigate(`/vote/${topic.id}`);
+                        }}
+                        className="flex items-center gap-1 text-xs font-medium text-slate-400 transition-colors hover:text-sky-400"
+                      >
+                        <FileEdit className="h-3.5 w-3.5" />
+                        记录卡
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          handleDuplicate(topic.id);
+                        }}
+                        className="flex items-center gap-1 text-xs font-medium text-slate-400 transition-colors hover:text-amber-400"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        复制为草稿
+                      </button>
                     </div>
                   </div>
                 </div>

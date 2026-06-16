@@ -1,5 +1,5 @@
-import { useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useMemo, useEffect } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useStore } from "@/store/index";
 import type { VoteRule, Visibility, WeightConfig, VoteTopic, Attachment } from "@/types";
 import {
@@ -24,6 +24,9 @@ import {
   Users,
   CheckCheck,
   ThumbsUp,
+  FileEdit,
+  LayoutTemplate,
+  Lightbulb,
 } from "lucide-react";
 import { format } from "date-fns";
 import { cn } from "@/lib/utils";
@@ -31,9 +34,46 @@ import { cn } from "@/lib/utils";
 const STEPS = ["基本信息", "选项设置", "规则配置", "确认发布"];
 const STEP_ICONS = [FileText, Vote, Settings, CheckCircle];
 
+const GOVERNANCE_TEMPLATES = [
+  {
+    id: "committee" as const,
+    icon: "🏛",
+    name: "委员会表决",
+    note: "适合董事会/委员会正式决策场景",
+    quorum: { enabled: true, minParticipationRate: 75 },
+    passCondition: { type: "absolute_majority" as const, threshold: 66.7 },
+  },
+  {
+    id: "consensus" as const,
+    icon: "🤝",
+    name: "全员共识",
+    note: "需全体参与且高度一致",
+    quorum: { enabled: true, minParticipationRate: 100 },
+    passCondition: { type: "absolute_majority" as const, threshold: 90 },
+  },
+  {
+    id: "simple" as const,
+    icon: "⚡",
+    name: "普通多数",
+    note: "快速决策，简单多数通过",
+    quorum: { enabled: true, minParticipationRate: 50 },
+    passCondition: { type: "majority" as const },
+  },
+  {
+    id: "custom" as const,
+    icon: "🔧",
+    name: "自定义",
+    note: "自由配置规则",
+    quorum: { enabled: false, minParticipationRate: 50 },
+    passCondition: { type: "none" as const },
+  },
+];
+
 export default function CreateVote() {
   const navigate = useNavigate();
-  const { projects, members, addTopic, currentUserId } = useStore();
+  const [searchParams] = useSearchParams();
+  const draftId = searchParams.get("draftId");
+  const { projects, members, addTopic, currentUserId, getTopicById, publishDraft, updateDraft } = useStore();
 
   const [step, setStep] = useState(1);
   const [title, setTitle] = useState("");
@@ -62,6 +102,61 @@ export default function CreateVote() {
     VoteRule["passCondition"]["type"]
   >("none");
   const [passThreshold, setPassThreshold] = useState(66.7);
+  const [templateId, setTemplateId] = useState<"committee" | "consensus" | "simple" | "custom">("custom");
+  const [saveSuccess, setSaveSuccess] = useState(false);
+
+  useEffect(() => {
+    if (!draftId) return;
+    const topic = getTopicById(draftId);
+    if (!topic || topic.status !== "draft") return;
+    setTitle(topic.title);
+    setDescription(topic.description);
+    setOptions(topic.options.map((o) => ({ id: o.id, text: o.text })));
+    setVoteType(topic.rule.type);
+    if (topic.rule.maxChoices !== undefined) {
+      setMaxChoices(topic.rule.maxChoices);
+    }
+    setQuorumEnabled(topic.rule.quorum.enabled);
+    setMinParticipationRate(topic.rule.quorum.minParticipationRate);
+    setPassConditionType(topic.rule.passCondition.type);
+    if (topic.rule.passCondition.threshold !== undefined) {
+      setPassThreshold(topic.rule.passCondition.threshold);
+    }
+    setVisibility(topic.visibility);
+    setWeights(topic.weights);
+    setProjectId(topic.projectId);
+    setTags(topic.tags);
+    setAttachments(topic.attachments);
+    setAllowAppend(topic.allowAppend);
+    const d = new Date(topic.deadline);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    const hours = String(d.getHours()).padStart(2, "0");
+    const minutes = String(d.getMinutes()).padStart(2, "0");
+    setDeadline(`${year}-${month}-${day}T${hours}:${minutes}`);
+    if (topic.rule.templateId) {
+      setTemplateId(topic.rule.templateId);
+    }
+  }, [draftId, getTopicById]);
+
+  useEffect(() => {
+    if (!saveSuccess) return;
+    const t = setTimeout(() => setSaveSuccess(false), 2000);
+    return () => clearTimeout(t);
+  }, [saveSuccess]);
+
+  const applyTemplate = (id: "committee" | "consensus" | "simple" | "custom") => {
+    const tpl = GOVERNANCE_TEMPLATES.find((t) => t.id === id);
+    if (!tpl) return;
+    setTemplateId(id);
+    setQuorumEnabled(tpl.quorum.enabled);
+    setMinParticipationRate(tpl.quorum.minParticipationRate);
+    setPassConditionType(tpl.passCondition.type);
+    if (tpl.passCondition.threshold !== undefined) {
+      setPassThreshold(tpl.passCondition.threshold);
+    }
+  };
 
   const formatSize = (size: number): string => {
     if (size < 1024) return "0 KB";
@@ -170,6 +265,7 @@ export default function CreateVote() {
             ? passThreshold
             : undefined,
       },
+      templateId,
     },
     visibility,
     weights,
@@ -184,13 +280,24 @@ export default function CreateVote() {
   });
 
   const handlePublish = () => {
-    addTopic(buildTopic("active"));
-    navigate("/");
+    if (draftId) {
+      publishDraft(draftId);
+      navigate(`/vote/${draftId}`);
+    } else {
+      addTopic(buildTopic("active"));
+      navigate("/");
+    }
   };
 
   const handleDraft = () => {
     addTopic(buildTopic("draft"));
     navigate("/");
+  };
+
+  const handleSaveDraft = () => {
+    if (!draftId) return;
+    updateDraft(draftId, buildTopic("draft") as Partial<VoteTopic>);
+    setSaveSuccess(true);
   };
 
   return (
@@ -199,6 +306,23 @@ export default function CreateVote() {
       style={{ fontFamily: "'DM Sans', sans-serif" }}
     >
       <div className="mx-auto max-w-2xl">
+        <div className="mb-6">
+          <h1
+            className="mb-2 flex items-center gap-2 text-2xl font-bold text-white"
+            style={{ fontFamily: "'Outfit', sans-serif" }}
+          >
+            {draftId ? (
+              <><FileEdit className="h-6 w-6 text-amber-400" /> 编辑草稿</>
+            ) : (
+              <><Vote className="h-6 w-6 text-amber-400" /> 发起新投票</>
+            )}
+          </h1>
+          {saveSuccess && (
+            <div className="rounded-lg bg-emerald-500/20 px-4 py-2 text-sm text-emerald-400">
+              ✓ 已保存
+            </div>
+          )}
+        </div>
         <div className="mb-8 flex items-center justify-between">
           {STEPS.map((label, i) => {
             const s = i + 1;
@@ -610,6 +734,40 @@ export default function CreateVote() {
                   </table>
                 </div>
               </div>
+              <div className="space-y-4">
+                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-300">
+                  <LayoutTemplate className="h-4 w-4 text-amber-400" />
+                  快速模板
+                </h3>
+                <div className="grid grid-cols-2 gap-3">
+                  {GOVERNANCE_TEMPLATES.map((tpl) => {
+                    const selected = templateId === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        onClick={() => applyTemplate(tpl.id)}
+                        className={`flex flex-col items-start gap-1 rounded-lg border-2 p-3 text-left transition ${
+                          selected
+                            ? "border-amber-500 bg-amber-500/10"
+                            : "border-slate-600 bg-slate-700/50 hover:border-slate-500"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="text-lg">{tpl.icon}</span>
+                          <span
+                            className={`text-sm font-bold ${
+                              selected ? "text-amber-400" : "text-slate-300"
+                            }`}
+                          >
+                            {tpl.name}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500">{tpl.note}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <div className="space-y-4 rounded-lg border border-slate-600 bg-slate-700/30 p-4">
                 <h3 className="flex items-center gap-2 text-sm font-bold text-slate-300">
                   <Scale className="h-4 w-4 text-amber-400" />
@@ -771,6 +929,51 @@ export default function CreateVote() {
                   </div>
                 </div>
               </div>
+              <div className="space-y-3 rounded-lg border border-slate-600 bg-slate-700/30 p-4">
+                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-300">
+                  <Lightbulb className="h-4 w-4 text-amber-400" />
+                  套用后判定说明
+                </h3>
+                <div className="space-y-2 text-sm">
+                  {quorumEnabled ? (
+                    <div className="flex items-start gap-2">
+                      <span className="text-slate-500">•</span>
+                      <span className="text-slate-300">
+                        需要 {Math.ceil((members.length * minParticipationRate) / 100)} 人以上参与方可生效（共 {members.length} 人）
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2">
+                      <span className="text-slate-500">•</span>
+                      <span className="text-slate-300">
+                        不设置法定人数，任何参与人数结果皆算
+                      </span>
+                    </div>
+                  )}
+                  {passConditionType === "none" ? (
+                    <div className="flex items-start gap-2">
+                      <span className="text-slate-500">•</span>
+                      <span className="text-slate-300">
+                        不设通过门槛，票数最高者直接胜出
+                      </span>
+                    </div>
+                  ) : passConditionType === "majority" ? (
+                    <div className="flex items-start gap-2">
+                      <span className="text-slate-500">•</span>
+                      <span className="text-slate-300">
+                        胜出选项需获得：超过 50%
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2">
+                      <span className="text-slate-500">•</span>
+                      <span className="text-slate-300">
+                        胜出选项需获得：≥ {passThreshold}%
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
               <div>
                 <label className="mb-1 block text-sm text-slate-400">
                   <Clock className="mr-1 inline h-4 w-4" />
@@ -925,14 +1128,23 @@ export default function CreateVote() {
                   className="flex-1 rounded-lg bg-amber-500 py-3 text-lg font-bold text-slate-900 transition hover:bg-amber-400"
                   style={{ fontFamily: "'Outfit', sans-serif" }}
                 >
-                  发布投票
+                  {draftId ? "发布投票" : "发布投票"}
                 </button>
-                <button
-                  onClick={handleDraft}
-                  className="rounded-lg border border-slate-600 px-6 py-3 text-slate-300 transition hover:bg-slate-700"
-                >
-                  保存草稿
-                </button>
+                {draftId ? (
+                  <button
+                    onClick={handleSaveDraft}
+                    className="rounded-lg border border-slate-600 px-6 py-3 text-slate-300 transition hover:bg-slate-700"
+                  >
+                    保存草稿
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleDraft}
+                    className="rounded-lg border border-slate-600 px-6 py-3 text-slate-300 transition hover:bg-slate-700"
+                  >
+                    保存草稿
+                  </button>
+                )}
               </div>
             </div>
           )}

@@ -776,6 +776,7 @@ export default function VoteDetail() {
               isClosed={isClosed}
               totalMembers={topic.weights.length}
               votedCount={votedCount}
+              creatorId={topic.createdBy}
             />
           </div>
         ) : (

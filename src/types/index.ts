@@ -6,6 +6,17 @@ export interface VoteOption {
   isAppended: boolean;
 }
 
+export interface DecisionRecord {
+  conclusion: "passed" | "rejected" | "inconclusive";
+  summary: string;
+  keyVotes: string;
+  reasons: string[];
+  ownerId?: string;
+  ownerName?: string;
+  notes: string;
+  updatedAt: number;
+}
+
 export interface VoteRule {
   type: "single" | "multiple" | "ranked";
   maxChoices?: number;
@@ -17,6 +28,7 @@ export interface VoteRule {
     type: "none" | "majority" | "absolute_majority" | "weighted_majority";
     threshold?: number;
   };
+  templateId?: "committee" | "consensus" | "simple" | "custom";
 }
 
 export type Visibility = "public" | "anonymous";
@@ -49,8 +61,9 @@ export interface VoteTopic {
   projectId: string;
   tags: string[];
   attachments: Attachment[];
-  status: "draft" | "active" | "closed";
+  status: "active" | "closed" | "draft";
   allowAppend: boolean;
+  decisionRecord?: DecisionRecord;
 }
 
 export interface Ballot {

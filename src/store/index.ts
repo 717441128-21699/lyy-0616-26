@@ -10,6 +10,7 @@ import type {
   Attachment,
   VoteResult,
   VoteOption,
+  DecisionRecord,
 } from "@/types";
 
 const now = Date.now();
@@ -108,6 +109,16 @@ const initialTopics: VoteTopic[] = [
     attachments: [],
     status: "closed",
     allowAppend: false,
+    decisionRecord: {
+      conclusion: "passed",
+      summary: "活动方案已确认，户外徒步胜出",
+      keyVotes: "户外徒步获得加权票总数第一（62.5%）",
+      reasons: ["大多数成员偏好户外活动", "天气适宜徒步"],
+      ownerId: "m3",
+      ownerName: "王芳",
+      notes: "计划下周举办，由王芳负责对接供应商",
+      updatedAt: now - 86400000 / 2,
+    },
   },
 ];
 
@@ -262,6 +273,10 @@ interface AppState {
     reasons: string[];
   };
   duplicateTopicAsDraft: (topicId: string) => string | null;
+  saveDecisionRecord: (topicId: string, record: Partial<DecisionRecord>) => void;
+  getTopicById: (id: string) => VoteTopic | undefined;
+  updateDraft: (id: string, updates: Partial<VoteTopic>) => void;
+  publishDraft: (id: string) => void;
 }
 
 function computeTopicResults(topic: VoteTopic, ballots: Ballot[]): VoteResult[] {
@@ -668,17 +683,24 @@ export const useStore = create<AppState>()(
           }
         }
 
-        const overallValid = quorumMet && passConditionMet && winnerPassed && votedCount > 0;
+        let overallValid: boolean;
+        if (totalMembers > 0 && votedCount === 0) {
+          overallValid = false;
+        } else {
+          overallValid = quorumMet && passConditionMet && winnerPassed && votedCount > 0;
+        }
 
         const reasons: string[] = [];
-        if (quorumEnabled && !quorumMet) {
-          reasons.push(`未达到法定人数 (${participationRate.toFixed(0)}% / ${quorumRequired}%)`);
-        }
-        if (passType !== "none" && !winnerPassed) {
-          reasons.push(`胜出者未通过阈值 (${(winningPercentage ?? 0).toFixed(1)}% / ${passThreshold}%)`);
-        }
-        if (votedCount === 0) {
-          reasons.push("暂无投票");
+        if (totalMembers > 0 && votedCount === 0) {
+          reasons.push("参与率为0，未达到法定人数");
+          reasons.push("无人参与投票");
+        } else {
+          if (quorumEnabled && !quorumMet) {
+            reasons.push(`未达到法定人数 (${participationRate.toFixed(0)}% / ${quorumRequired}%)`);
+          }
+          if (passType !== "none" && !winnerPassed) {
+            reasons.push(`胜出者未通过阈值 (${(winningPercentage ?? 0).toFixed(1)}% / ${passThreshold}%)`);
+          }
         }
 
         return {
@@ -716,7 +738,7 @@ export const useStore = create<AppState>()(
           rule: { ...topic.rule },
           visibility: topic.visibility,
           weights: topic.weights.map((w) => ({ ...w })),
-          deadline: topic.deadline,
+          deadline: Date.now() + 7 * DAY,
           createdAt: Date.now(),
           createdBy: state.currentUserId,
           projectId: topic.projectId,
@@ -731,6 +753,73 @@ export const useStore = create<AppState>()(
         }));
 
         return newTopic.id;
+      },
+
+      saveDecisionRecord: (topicId, record) =>
+        set((state) => ({
+          voteTopics: state.voteTopics.map((t) => {
+            if (t.id !== topicId) return t;
+            const existing = t.decisionRecord ?? {
+              conclusion: "inconclusive" as const,
+              summary: "",
+              keyVotes: "",
+              reasons: [],
+              notes: "",
+              updatedAt: 0,
+            };
+            return {
+              ...t,
+              decisionRecord: {
+                ...existing,
+                ...record,
+                updatedAt: Date.now(),
+              },
+            };
+          }),
+        })),
+
+      getTopicById: (id) => {
+        const state = get();
+        return state.voteTopics.find((t) => t.id === id);
+      },
+
+      updateDraft: (id, updates) =>
+        set((state) => ({
+          voteTopics: state.voteTopics.map((t) =>
+            t.id === id && t.status === "draft" ? { ...t, ...updates } : t
+          ),
+        })),
+
+      publishDraft: (id) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === id);
+        if (!topic || topic.status !== "draft") return;
+
+        const publishedAt = Date.now();
+        const newNotifs: Notification[] = state.members
+          .filter((m) => m.id !== state.currentUserId && m.id !== topic.createdBy)
+          .map((m) => ({
+            id: `n-${publishedAt}-${m.id}`,
+            topicId: id,
+            recipientId: m.id,
+            type: "new_vote" as const,
+            message: `有新投票需要您参与：${topic.title}`,
+            createdAt: publishedAt,
+            read: false,
+          }));
+
+        set((s) => ({
+          voteTopics: s.voteTopics.map((t) =>
+            t.id === id
+              ? {
+                  ...t,
+                  status: "active" as const,
+                  createdAt: publishedAt,
+                }
+              : t
+          ),
+          notifications: [...s.notifications, ...newNotifs],
+        }));
       },
 
       exportReport: (topicId) => {
@@ -782,16 +871,32 @@ export const useStore = create<AppState>()(
           decisionConclusion = `【决策结论】
 ✓ 决策有效，${validity.winnerOption} 胜出`;
         } else {
-          let reason = "";
-          if (!validity.quorumMet) {
-            reason = "未达法定人数";
-          } else if (!validity.winnerPassed) {
-            reason = "胜出选项未达到通过阈值";
-          } else {
-            reason = "无有效投票";
-          }
+          const reasonParts: string[] = [];
+          validity.reasons.forEach((r) => reasonParts.push(r));
+          const reason = reasonParts.length > 0 ? reasonParts.join("；") : "无有效投票";
           decisionConclusion = `【决策结论】
 ✗ 决策无效，原因：${reason}`;
+        }
+
+        let decisionRecordSection = "";
+        if (topic.decisionRecord) {
+          const dr = topic.decisionRecord;
+          const conclusionText =
+            dr.conclusion === "passed"
+              ? "通过"
+              : dr.conclusion === "rejected"
+                ? "未通过"
+                : "无结论";
+          decisionRecordSection = `
+【决策记录】
+结论：${conclusionText}
+摘要：${dr.summary}
+关键票数：${dr.keyVotes}
+原因：${dr.reasons.length > 0 ? dr.reasons.join("；") : "无"}
+负责人：${dr.ownerName ?? "未指定"}${dr.ownerId ? ` (${dr.ownerId})` : ""}
+复盘备注：${dr.notes || "无"}
+更新时间：${new Date(dr.updatedAt).toLocaleString("zh-CN")}
+`;
         }
 
         const report = `=== VoteFlow 投票结果报告 ===
@@ -823,7 +928,7 @@ ${rankingText}
   ${comments || "（暂无评论）"}
 
 ${decisionConclusion}
-
+${decisionRecordSection}
 ---
 报告由 VoteFlow 自动生成
 `;
@@ -832,9 +937,9 @@ ${decisionConclusion}
     }),
     {
       name: "voteflow-store",
-      version: 3,
+      version: 4,
       migrate: (persistedState: unknown, version: number) => {
-        if (version < 3) {
+        if (version < 4) {
           return undefined as unknown as typeof persistedState;
         }
         return persistedState;
