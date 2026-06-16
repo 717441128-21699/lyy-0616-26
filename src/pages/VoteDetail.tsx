@@ -24,6 +24,9 @@ import {
   Paperclip,
   File,
   Link,
+  Users,
+  Bell,
+  UserCheck,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns/formatDistanceToNow";
 import { zhCN } from "date-fns/locale/zh-CN";
@@ -35,6 +38,19 @@ import {
   arrayMove,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+
+const avatarColors = [
+  "bg-amber-500",
+  "bg-emerald-500",
+  "bg-blue-500",
+  "bg-purple-500",
+  "bg-pink-500",
+  "bg-cyan-500",
+];
+
+function getAvatarColor(id: string) {
+  return avatarColors[id.charCodeAt(0) % avatarColors.length];
+}
 
 function computeResults(
   topic: VoteTopic,
@@ -143,6 +159,7 @@ export default function VoteDetail() {
     exportReport,
     comments,
     getTopicResults,
+    sendReminder,
   } = useStore();
 
   const topic = voteTopics.find((t) => t.id === id);
@@ -155,6 +172,7 @@ export default function VoteDetail() {
   const [rankedOrder, setRankedOrder] = useState<string[]>([]);
   const [appendInput, setAppendInput] = useState("");
   const [showAppendInput, setShowAppendInput] = useState(false);
+  const [remindedIds, setRemindedIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -224,6 +242,23 @@ export default function VoteDetail() {
   const totalVoters = topic.weights.length;
   const votedCount = votedMemberIds.size;
 
+  const pendingMembers = topic.weights.filter(
+    (w) => !votedMemberIds.has(w.memberId)
+  );
+  const hasAppendedOptions = topic.options.some((o) => o.isAppended);
+  const participationRate = totalVoters > 0 ? (votedCount / totalVoters) * 100 : 0;
+  const quorumEnabled = topic.rule.quorum.enabled;
+  const quorumRequired = topic.rule.quorum.minParticipationRate;
+  const quorumMet = quorumEnabled ? participationRate >= quorumRequired : true;
+  const passConditionText =
+    topic.rule.passCondition.type === "none"
+      ? "无"
+      : topic.rule.passCondition.type === "majority"
+        ? "简单多数"
+        : topic.rule.passCondition.type === "absolute_majority"
+          ? "绝对多数"
+          : "加权多数";
+
   const remaining = topic.deadline - now;
   const isExpired = remaining <= 0;
   const days = Math.floor(remaining / 86400000);
@@ -291,6 +326,21 @@ export default function VoteDetail() {
     removeBallot(topic.id, currentUserId);
   };
 
+  const handleRemindMember = (memberId: string) => {
+    sendReminder(topic.id, [memberId]);
+    setRemindedIds((prev) => new Set(prev).add(memberId));
+  };
+
+  const handleRemindAll = () => {
+    sendReminder(topic.id);
+    const allPendingIds = pendingMembers.map((m) => m.memberId);
+    setRemindedIds((prev) => {
+      const next = new Set(prev);
+      allPendingIds.forEach((id) => next.add(id));
+      return next;
+    });
+  };
+
   const handleAppendOption = () => {
     if (!appendInput.trim()) return;
     addOption(topic.id, {
@@ -348,16 +398,19 @@ export default function VoteDetail() {
           <StatusBadge status={topic.status} />
         </div>
 
-        {hasNewOptionsSinceVote(topic.id, currentUserId) && (
+        {(hasNewOptionsSinceVote(topic.id, currentUserId) ||
+          (!hasVoted && hasAppendedOptions)) && (
           <div className="mb-4 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-sm text-amber-400">
             <AlertTriangle className="h-4 w-4 flex-shrink-0" />
             <span>
-              新增选项提示：发起人追加了新选项，您可以撤回投票后重新投票
+              {hasVoted
+                ? "新增选项提示：发起人追加了新选项，您可以撤回投票后重新投票"
+                : "本投票有新增选项，投票时请注意参考"}
             </span>
           </div>
         )}
 
-        <div className="mb-4 flex items-center gap-4 text-sm text-slate-400">
+        <div className="mb-4 flex flex-wrap items-center gap-4 text-sm text-slate-400">
           <span className="flex items-center gap-1">
             <Vote className="h-4 w-4" />
             {topic.rule.type === "single"
@@ -380,6 +433,20 @@ export default function VoteDetail() {
           <span className="flex items-center gap-1">
             <MessageSquare className="h-4 w-4" />
             {commentCount} 条评论
+          </span>
+          {quorumEnabled && (
+            <span className="flex items-center gap-1">
+              {quorumMet ? (
+                <Check className="h-4 w-4 text-emerald-400" />
+              ) : (
+                <X className="h-4 w-4 text-rose-400" />
+              )}
+              法定人数: {quorumRequired}% 要求
+            </span>
+          )}
+          <span className="flex items-center gap-1">
+            <UserCheck className="h-4 w-4" />
+            通过条件: {passConditionText}
           </span>
         </div>
 
@@ -469,7 +536,77 @@ export default function VoteDetail() {
           </p>
         </div>
 
+        {topic.createdBy === currentUserId && isActive && !isExpired && (
+          <div className="mb-6 rounded-xl border border-slate-700 bg-slate-800/60 p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Users className="h-5 w-5 text-slate-400" />
+                <h3
+                  className="text-lg font-bold"
+                  style={{ fontFamily: "'Outfit', sans-serif" }}
+                >
+                  待投成员
+                </h3>
+              </div>
+              {pendingMembers.length > 0 && (
+                <button
+                  onClick={handleRemindAll}
+                  className="flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-400 transition hover:bg-amber-500/20"
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                  催办所有人
+                </button>
+              )}
+            </div>
 
+            {pendingMembers.length === 0 ? (
+              <div className="flex items-center gap-2 text-emerald-400">
+                <Check className="h-5 w-5" />
+                <span className="font-medium">全部已投票 ✓</span>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {pendingMembers.map((member) => {
+                  const initial = member.name.charAt(0).toUpperCase();
+                  const isReminded = remindedIds.has(member.memberId);
+                  return (
+                    <div
+                      key={member.memberId}
+                      className="flex items-center justify-between rounded-lg bg-slate-700/50 px-3 py-2.5"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white ${getAvatarColor(
+                            member.memberId
+                          )}`}
+                        >
+                          {initial}
+                        </div>
+                        <span className="text-sm text-white">
+                          {member.name}
+                        </span>
+                        <span className="rounded-full bg-slate-600/50 px-2 py-0.5 text-xs text-slate-400">
+                          未投
+                        </span>
+                      </div>
+                      <button
+                        onClick={() => handleRemindMember(member.memberId)}
+                        disabled={isReminded}
+                        className={`rounded-lg border px-3 py-1 text-xs font-medium transition ${
+                          isReminded
+                            ? "border-slate-600 bg-slate-700 text-slate-500"
+                            : "border-amber-500/50 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20"
+                        }`}
+                      >
+                        {isReminded ? "已提醒" : "催办"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {isActive && !hasVoted && !isExpired && (
           <div className="mb-6">

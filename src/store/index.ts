@@ -40,7 +40,11 @@ const initialTopics: VoteTopic[] = [
       { id: "o2", text: "数据看板升级", order: 2, addedAt: now - DAY, isAppended: false },
       { id: "o3", text: "移动端适配", order: 3, addedAt: now - DAY, isAppended: false },
     ],
-    rule: { type: "single" },
+    rule: {
+      type: "single",
+      quorum: { enabled: true, minParticipationRate: 50 },
+      passCondition: { type: "majority" },
+    },
     visibility: "public",
     weights: initialMembers.map((m) => ({ memberId: m.id, name: m.name, weight: m.defaultWeight })),
     deadline: now + DAY * 3,
@@ -63,7 +67,12 @@ const initialTopics: VoteTopic[] = [
       { id: "o5", text: "Vue + Go", order: 2, addedAt: now - DAY * 2, isAppended: false },
       { id: "o6", text: "Angular + Java", order: 3, addedAt: now - DAY * 2, isAppended: false },
     ],
-    rule: { type: "multiple", maxChoices: 2 },
+    rule: {
+      type: "multiple",
+      maxChoices: 2,
+      quorum: { enabled: true, minParticipationRate: 70 },
+      passCondition: { type: "absolute_majority", threshold: 66.7 },
+    },
     visibility: "anonymous",
     weights: initialMembers.map((m) => ({ memberId: m.id, name: m.name, weight: m.defaultWeight })),
     deadline: now + DAY * 5,
@@ -84,7 +93,11 @@ const initialTopics: VoteTopic[] = [
       { id: "o8", text: "密室逃脱", order: 2, addedAt: now - DAY * 7, isAppended: false },
       { id: "o9", text: "桌游比赛", order: 3, addedAt: now - DAY * 7, isAppended: false },
     ],
-    rule: { type: "ranked" },
+    rule: {
+      type: "ranked",
+      quorum: { enabled: false, minParticipationRate: 0 },
+      passCondition: { type: "none" },
+    },
     visibility: "public",
     weights: initialMembers.map((m) => ({ memberId: m.id, name: m.name, weight: m.defaultWeight })),
     deadline: now - DAY,
@@ -233,6 +246,22 @@ interface AppState {
     }[];
   } | null;
   exportReport: (topicId: string) => string;
+  sendReminder: (topicId: string, memberIds?: string[]) => void;
+  getVoteValidity: (topicId: string) => {
+    quorumMet: boolean;
+    participationRate: number;
+    quorumRequired: number;
+    quorumEnabled: boolean;
+    passConditionMet: boolean;
+    winnerPassed: boolean;
+    passThreshold: number;
+    passType: string;
+    overallValid: boolean;
+    winnerOption?: string;
+    winningPercentage?: number;
+    reasons: string[];
+  };
+  duplicateTopicAsDraft: (topicId: string) => string | null;
 }
 
 function computeTopicResults(topic: VoteTopic, ballots: Ballot[]): VoteResult[] {
@@ -274,6 +303,16 @@ function computeTopicResults(topic: VoteTopic, ballots: Ballot[]): VoteResult[] 
   }));
   withPct.sort((a, b) => b.totalWeightedVotes - a.totalWeightedVotes);
   return withPct.map((r, i) => ({ ...r, rank: i + 1 }));
+}
+
+function formatTimeLeft(ms: number): string {
+  if (ms <= 0) return "已截止";
+  const days = Math.floor(ms / DAY);
+  const hours = Math.floor((ms % DAY) / 3600000);
+  const minutes = Math.floor((ms % 3600000) / 60000);
+  if (days > 0) return `${days}天${hours}小时`;
+  if (hours > 0) return `${hours}小时${minutes}分钟`;
+  return `${minutes}分钟`;
 }
 
 export const useStore = create<AppState>()(
@@ -362,20 +401,17 @@ export const useStore = create<AppState>()(
         const state = get();
         const topic = state.voteTopics.find((t) => t.id === topicId);
         if (!topic) return;
-        const votedMemberIds = new Set(
-          state.ballots.filter((b) => b.topicId === topicId).map((b) => b.voterId)
-        );
-        const newNotifs: Notification[] = Array.from(votedMemberIds).map(
-          (mid) => ({
-            id: `n-append-${topicId}-${mid}-${Date.now()}`,
+        const newNotifs: Notification[] = topic.weights
+          .filter((w) => w.memberId !== state.currentUserId)
+          .map((w) => ({
+            id: `n-append-${topicId}-${w.memberId}-${Date.now()}`,
             topicId,
-            recipientId: mid,
+            recipientId: w.memberId,
             type: "option_appended" as const,
             message: `投票「${topic.title}」追加了新选项：${option.text}`,
             createdAt: Date.now(),
             read: false,
-          })
-        );
+          }));
         set((s) => ({
           voteTopics: s.voteTopics.map((t) =>
             t.id === topicId ? { ...t, options: [...t.options, option] } : t
@@ -504,6 +540,199 @@ export const useStore = create<AppState>()(
         };
       },
 
+      sendReminder: (topicId, memberIds) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === topicId);
+        if (!topic) return;
+
+        const votedMemberIds = new Set(
+          state.ballots.filter((b) => b.topicId === topicId).map((b) => b.voterId)
+        );
+
+        let targetMemberIds: string[];
+        if (memberIds && memberIds.length > 0) {
+          const weightMemberIds = new Set(topic.weights.map((w) => w.memberId));
+          targetMemberIds = memberIds.filter((mid) => weightMemberIds.has(mid));
+        } else {
+          targetMemberIds = topic.weights
+            .filter((w) => !votedMemberIds.has(w.memberId))
+            .map((w) => w.memberId);
+        }
+
+        const nowTime = Date.now();
+        const oneHourAgo = nowTime - 3600000;
+        const recentReminderRecipients = new Set(
+          state.notifications
+            .filter(
+              (n) =>
+                n.topicId === topicId &&
+                n.type === "reminder" &&
+                n.createdAt >= oneHourAgo
+            )
+            .map((n) => n.recipientId)
+        );
+
+        const timeLeft = formatTimeLeft(topic.deadline - nowTime);
+
+        const newNotifs: Notification[] = targetMemberIds
+          .filter((mid) => !recentReminderRecipients.has(mid))
+          .map((mid, i) => ({
+            id: `n-reminder-${topicId}-${mid}-${nowTime}-${i}`,
+            topicId,
+            recipientId: mid,
+            type: "reminder" as const,
+            message: `提醒：「${topic.title}」还有 ${timeLeft} 截止，请尽快投票`,
+            createdAt: nowTime,
+            read: false,
+          }));
+
+        if (newNotifs.length > 0) {
+          set((s) => ({
+            notifications: [...s.notifications, ...newNotifs],
+          }));
+        }
+      },
+
+      getVoteValidity: (topicId) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === topicId);
+        if (!topic) {
+          return {
+            quorumMet: false,
+            participationRate: 0,
+            quorumRequired: 0,
+            quorumEnabled: false,
+            passConditionMet: false,
+            winnerPassed: false,
+            passThreshold: 0,
+            passType: "none",
+            overallValid: false,
+            reasons: [],
+          };
+        }
+
+        const totalMembers = topic.weights.length;
+        const votedCount = state.ballots.filter((b) => b.topicId === topicId).length;
+        const participationRate = totalMembers > 0 ? (votedCount / totalMembers) * 100 : 0;
+
+        const quorumEnabled = topic.rule.quorum.enabled;
+        const quorumRequired = topic.rule.quorum.minParticipationRate;
+        const quorumMet = quorumEnabled
+          ? participationRate >= quorumRequired
+          : true;
+
+        const results = computeTopicResults(topic, state.ballots);
+        const winner = results[0];
+        const winnerOption = winner?.optionText;
+        const winningPercentage = winner?.percentage;
+
+        const passType = topic.rule.passCondition.type;
+        const threshold = topic.rule.passCondition.threshold;
+        let passThreshold = 0;
+        let passConditionMet = false;
+        let winnerPassed = false;
+
+        if (votedCount === 0) {
+          passConditionMet = false;
+          winnerPassed = false;
+        } else {
+          switch (passType) {
+            case "none":
+              passConditionMet = true;
+              winnerPassed = true;
+              passThreshold = 0;
+              break;
+            case "majority":
+              passThreshold = 50;
+              passConditionMet = (winner?.percentage ?? 0) > 50;
+              winnerPassed = passConditionMet;
+              break;
+            case "absolute_majority":
+              passThreshold = threshold ?? 66.7;
+              passConditionMet = (winner?.percentage ?? 0) >= passThreshold;
+              winnerPassed = passConditionMet;
+              break;
+            case "weighted_majority":
+              const totalWeight = results.reduce((s, r) => s + r.totalWeightedVotes, 0);
+              passThreshold = threshold ?? 50;
+              const weightedPct = totalWeight > 0
+                ? ((winner?.totalWeightedVotes ?? 0) / totalWeight) * 100
+                : 0;
+              passConditionMet = weightedPct > passThreshold;
+              winnerPassed = passConditionMet;
+              break;
+            default:
+              passConditionMet = true;
+              winnerPassed = true;
+              passThreshold = 0;
+          }
+        }
+
+        const overallValid = quorumMet && passConditionMet && winnerPassed && votedCount > 0;
+
+        const reasons: string[] = [];
+        if (quorumEnabled && !quorumMet) {
+          reasons.push(`未达到法定人数 (${participationRate.toFixed(0)}% / ${quorumRequired}%)`);
+        }
+        if (passType !== "none" && !winnerPassed) {
+          reasons.push(`胜出者未通过阈值 (${(winningPercentage ?? 0).toFixed(1)}% / ${passThreshold}%)`);
+        }
+        if (votedCount === 0) {
+          reasons.push("暂无投票");
+        }
+
+        return {
+          quorumMet,
+          participationRate,
+          quorumRequired,
+          quorumEnabled,
+          passConditionMet,
+          winnerPassed,
+          passThreshold,
+          passType,
+          overallValid,
+          winnerOption,
+          winningPercentage,
+          reasons,
+        };
+      },
+
+      duplicateTopicAsDraft: (topicId) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === topicId);
+        if (!topic) return null;
+
+        const newOptions: VoteOption[] = topic.options.map((opt) => ({
+          ...opt,
+          id: crypto.randomUUID(),
+          isAppended: false,
+        }));
+
+        const newTopic: VoteTopic = {
+          id: crypto.randomUUID(),
+          title: `${topic.title} (副本)`,
+          description: topic.description,
+          options: newOptions,
+          rule: { ...topic.rule },
+          visibility: topic.visibility,
+          weights: topic.weights.map((w) => ({ ...w })),
+          deadline: topic.deadline,
+          createdAt: Date.now(),
+          createdBy: state.currentUserId,
+          projectId: topic.projectId,
+          tags: [...topic.tags],
+          attachments: [...topic.attachments],
+          status: "draft",
+          allowAppend: topic.allowAppend,
+        };
+
+        set((s) => ({
+          voteTopics: [...s.voteTopics, newTopic],
+        }));
+
+        return newTopic.id;
+      },
+
       exportReport: (topicId) => {
         const state = get();
         const topic = state.voteTopics.find((t) => t.id === topicId);
@@ -517,6 +746,8 @@ export const useStore = create<AppState>()(
           .join("\n  ");
         const project = state.projects.find((p) => p.id === topic.projectId);
 
+        const validity = state.getVoteValidity(topicId);
+
         const ruleText =
           topic.rule.type === "single"
             ? "单选"
@@ -525,6 +756,19 @@ export const useStore = create<AppState>()(
               : "排序投票（Borda计数）";
         const visibilityText = topic.visibility === "public" ? "公开票" : "匿名票";
 
+        const quorumText = topic.rule.quorum.enabled ? "是" : "否";
+        const quorumMetText = validity.quorumMet ? "是" : "否";
+
+        const passConditionText =
+          topic.rule.passCondition.type === "none"
+            ? "无"
+            : topic.rule.passCondition.type === "majority"
+              ? "简单多数"
+              : topic.rule.passCondition.type === "absolute_majority"
+                ? "绝对多数"
+                : "加权多数";
+        const winnerPassedText = validity.winnerPassed ? "是" : "否";
+
         const rankingText = results
           .map((r, i) => `  ${i + 1}. ${r.optionText}  —  ${r.percentage.toFixed(1)}% （加权票 ${r.totalWeightedVotes}，共 ${r.voteCount} 人）`)
           .join("\n");
@@ -532,6 +776,23 @@ export const useStore = create<AppState>()(
         const attachmentsText = topic.attachments.length
           ? topic.attachments.map((a) => `  - ${a.name}  (${a.url})`).join("\n")
           : "  （无）";
+
+        let decisionConclusion = "";
+        if (validity.overallValid) {
+          decisionConclusion = `【决策结论】
+✓ 决策有效，${validity.winnerOption} 胜出`;
+        } else {
+          let reason = "";
+          if (!validity.quorumMet) {
+            reason = "未达法定人数";
+          } else if (!validity.winnerPassed) {
+            reason = "胜出选项未达到通过阈值";
+          } else {
+            reason = "无有效投票";
+          }
+          decisionConclusion = `【决策结论】
+✗ 决策无效，原因：${reason}`;
+        }
 
         const report = `=== VoteFlow 投票结果报告 ===
 
@@ -546,7 +807,11 @@ export const useStore = create<AppState>()(
 可见性：${visibilityText}
 参与人数：${details.length} / ${topic.weights.length}
 总权重：${details.reduce((s, b) => s + b.weight, 0)}
-参与率：${((details.length / topic.weights.length) * 100).toFixed(1)}%
+参与率：${validity.participationRate.toFixed(1)}%
+法定人数要求：${quorumText}
+法定人数达标：${quorumMetText}
+通过条件：${passConditionText}
+胜出选项是否达标：${winnerPassedText}
 
 【说明文件】
 ${attachmentsText}
@@ -557,6 +822,8 @@ ${rankingText}
 【评论摘要（最近5条）】
   ${comments || "（暂无评论）"}
 
+${decisionConclusion}
+
 ---
 报告由 VoteFlow 自动生成
 `;
@@ -565,9 +832,9 @@ ${rankingText}
     }),
     {
       name: "voteflow-store",
-      version: 2,
+      version: 3,
       migrate: (persistedState: unknown, version: number) => {
-        if (version < 2) {
+        if (version < 3) {
           return undefined as unknown as typeof persistedState;
         }
         return persistedState;

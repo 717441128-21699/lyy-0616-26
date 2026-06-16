@@ -20,6 +20,10 @@ import {
   File,
   Link,
   Upload,
+  Scale,
+  Users,
+  CheckCheck,
+  ThumbsUp,
 } from "lucide-react";
 import { format } from "date-fns";
 import { cn } from "@/lib/utils";
@@ -52,6 +56,12 @@ export default function CreateVote() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [linkUrl, setLinkUrl] = useState("");
   const [linkName, setLinkName] = useState("");
+  const [quorumEnabled, setQuorumEnabled] = useState(false);
+  const [minParticipationRate, setMinParticipationRate] = useState(50);
+  const [passConditionType, setPassConditionType] = useState<
+    VoteRule["passCondition"]["type"]
+  >("none");
+  const [passThreshold, setPassThreshold] = useState(66.7);
 
   const formatSize = (size: number): string => {
     if (size < 1024) return "0 KB";
@@ -145,10 +155,22 @@ export default function CreateVote() {
       addedAt: Date.now(),
       isAppended: false,
     })),
-    rule:
-      voteType === "multiple"
-        ? { type: "multiple", maxChoices }
-        : { type: voteType },
+    rule: {
+      type: voteType,
+      maxChoices: voteType === "multiple" ? maxChoices : undefined,
+      quorum: {
+        enabled: quorumEnabled,
+        minParticipationRate: minParticipationRate,
+      },
+      passCondition: {
+        type: passConditionType,
+        threshold:
+          passConditionType === "absolute_majority" ||
+          passConditionType === "weighted_majority"
+            ? passThreshold
+            : undefined,
+      },
+    },
     visibility,
     weights,
     deadline: new Date(deadline).getTime(),
@@ -588,6 +610,167 @@ export default function CreateVote() {
                   </table>
                 </div>
               </div>
+              <div className="space-y-4 rounded-lg border border-slate-600 bg-slate-700/30 p-4">
+                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-300">
+                  <Scale className="h-4 w-4 text-amber-400" />
+                  治理规则
+                </h3>
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Users className="h-4 w-4 text-slate-400" />
+                      <span className="text-sm text-slate-300">法定人数</span>
+                    </div>
+                    <button
+                      onClick={() => setQuorumEnabled(!quorumEnabled)}
+                      className={`relative h-6 w-11 rounded-full transition ${quorumEnabled ? "bg-emerald-500" : "bg-slate-600"}`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-transform ${quorumEnabled ? "left-[22px]" : "left-0.5"}`}
+                      />
+                    </button>
+                  </div>
+                  {quorumEnabled && (
+                    <div className="space-y-2 pl-6">
+                      <label className="block text-xs text-slate-400">
+                        参与率达到多少视为有效投票
+                      </label>
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={minParticipationRate}
+                          onChange={(e) =>
+                            setMinParticipationRate(Number(e.target.value))
+                          }
+                          className="flex-1 accent-amber-500"
+                        />
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={minParticipationRate}
+                            onChange={(e) =>
+                              setMinParticipationRate(
+                                Math.min(
+                                  100,
+                                  Math.max(0, Number(e.target.value))
+                                )
+                              )
+                            }
+                            className="w-16 rounded border border-slate-600 bg-slate-700 px-2 py-1 text-right text-sm text-white outline-none focus:border-amber-500"
+                          />
+                          <span className="text-xs text-slate-400">%</span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        需要至少{" "}
+                        {Math.ceil(
+                          (members.length * minParticipationRate) / 100
+                        )}{" "}
+                        人参与（共 {members.length} 人）
+                      </p>
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-3 border-t border-slate-600 pt-4">
+                  <div className="flex items-center gap-2">
+                    <CheckCheck className="h-4 w-4 text-slate-400" />
+                    <span className="text-sm text-slate-300">通过条件</span>
+                  </div>
+                  <div className="space-y-2 pl-6">
+                    {(
+                      [
+                        {
+                          value: "none" as const,
+                          icon: ThumbsUp,
+                          label: "无",
+                          desc: "无需满足特定条件",
+                        },
+                        {
+                          value: "majority" as const,
+                          icon: CheckCheck,
+                          label: "简单多数",
+                          desc: "得票率超过 50% 方为有效胜出",
+                        },
+                        {
+                          value: "absolute_majority" as const,
+                          icon: CheckCheck,
+                          label: "绝对多数",
+                          desc: "达到或超过阈值比例",
+                        },
+                        {
+                          value: "weighted_majority" as const,
+                          icon: Scale,
+                          label: "加权多数",
+                          desc: "按加权票数比例计算",
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.value}
+                        onClick={() => setPassConditionType(opt.value)}
+                        className={`flex w-full items-start gap-3 rounded-lg border p-3 text-left transition ${
+                          passConditionType === opt.value
+                            ? "border-amber-500 bg-amber-500/10"
+                            : "border-slate-600 bg-slate-700/30 hover:border-slate-500"
+                        }`}
+                      >
+                        <div
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${
+                            passConditionType === opt.value
+                              ? "border-amber-500 bg-amber-500"
+                              : "border-slate-500"
+                          }`}
+                        >
+                          {passConditionType === opt.value && (
+                            <div className="h-2 w-2 rounded-full bg-white" />
+                          )}
+                        </div>
+                        <div className="flex-1">
+                          <div className="text-sm font-medium text-white">
+                            {opt.label}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {opt.desc}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                    {(passConditionType === "absolute_majority" ||
+                      passConditionType === "weighted_majority") && (
+                      <div className="mt-3 space-y-2">
+                        <label className="block text-xs text-slate-400">
+                          通过阈值
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={0.1}
+                            value={passThreshold}
+                            onChange={(e) =>
+                              setPassThreshold(
+                                Math.min(
+                                  100,
+                                  Math.max(0, Number(e.target.value))
+                                )
+                              )
+                            }
+                            className="w-24 rounded border border-slate-600 bg-slate-700 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
+                          />
+                          <span className="text-xs text-slate-400">%</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
               <div>
                 <label className="mb-1 block text-sm text-slate-400">
                   <Clock className="mr-1 inline h-4 w-4" />
@@ -665,6 +848,26 @@ export default function CreateVote() {
                       : voteType === "multiple"
                         ? `多选（最多${maxChoices}项）`
                         : "排序投票"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-sm text-slate-400">法定人数：</span>
+                  <span className="text-white">
+                    {quorumEnabled
+                      ? `开启（${minParticipationRate}%）`
+                      : "关闭"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-sm text-slate-400">通过条件：</span>
+                  <span className="text-white">
+                    {passConditionType === "none"
+                      ? "无"
+                      : passConditionType === "majority"
+                        ? "简单多数"
+                        : passConditionType === "absolute_majority"
+                          ? `绝对多数（${passThreshold}%）`
+                          : `加权多数（${passThreshold}%）`}
                   </span>
                 </div>
                 <div>

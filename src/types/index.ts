@@ -9,6 +9,14 @@ export interface VoteOption {
 export interface VoteRule {
   type: "single" | "multiple" | "ranked";
   maxChoices?: number;
+  quorum: {
+    enabled: boolean;
+    minParticipationRate: number;
+  };
+  passCondition: {
+    type: "none" | "majority" | "absolute_majority" | "weighted_majority";
+    threshold?: number;
+  };
 }
 
 export type Visibility = "public" | "anonymous";

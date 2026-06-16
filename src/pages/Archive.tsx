@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useStore } from "@/store/index";
 import {
   Archive as ArchiveIcon,
@@ -7,18 +7,28 @@ import {
   Calendar,
   Trophy,
   Tag,
+  Copy,
+  CheckCircle,
+  XCircle,
+  Filter,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns/formatDistanceToNow";
 import { zhCN } from "date-fns/locale/zh-CN";
 
 type TimeRange = "7" | "30" | "90" | "all";
+type RuleFilter = "all" | "single" | "multiple" | "ranked";
+type ValidityFilter = "all" | "valid" | "invalid";
 
 export default function Archive() {
-  const { voteTopics, ballots, projects } = useStore();
+  const { voteTopics, ballots, projects, getVoteValidity, duplicateTopicAsDraft } = useStore();
+  const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [timeRange, setTimeRange] = useState<TimeRange>("all");
+  const [ruleFilter, setRuleFilter] = useState<RuleFilter>("all");
+  const [validityFilter, setValidityFilter] = useState<ValidityFilter>("all");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const closedTopics = voteTopics.filter((t) => t.status === "closed");
 
@@ -38,9 +48,15 @@ export default function Archive() {
         const days = parseInt(timeRange);
         if (t.deadline < now - days * DAY) return false;
       }
+      if (ruleFilter !== "all" && t.rule.type !== ruleFilter) return false;
+      if (validityFilter !== "all") {
+        const validity = getVoteValidity(t.id);
+        if (validityFilter === "valid" && !validity.overallValid) return false;
+        if (validityFilter === "invalid" && validity.overallValid) return false;
+      }
       return true;
     });
-  }, [closedTopics, searchQuery, projectFilter, tagFilter, timeRange]);
+  }, [closedTopics, searchQuery, projectFilter, tagFilter, timeRange, ruleFilter, validityFilter, getVoteValidity]);
 
   const getWinner = (topicId: string) => {
     const topic = voteTopics.find((t) => t.id === topicId);
@@ -78,6 +94,27 @@ export default function Archive() {
     { value: "90", label: "最近90天" },
     { value: "all", label: "全部" },
   ];
+
+  const ruleFilters: { value: RuleFilter; label: string }[] = [
+    { value: "all", label: "全部规则" },
+    { value: "single", label: "单选" },
+    { value: "multiple", label: "多选" },
+    { value: "ranked", label: "排序投票" },
+  ];
+
+  const validityFilters: { value: ValidityFilter; label: string }[] = [
+    { value: "all", label: "全部" },
+    { value: "valid", label: "有效决策" },
+    { value: "invalid", label: "无效决策" },
+  ];
+
+  const handleDuplicate = (topicId: string) => {
+    const newId = duplicateTopicAsDraft(topicId);
+    if (newId) {
+      setCopiedId(topicId);
+      setTimeout(() => setCopiedId(null), 2000);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-900 px-4 py-6 sm:px-6 lg:px-8">
@@ -135,6 +172,43 @@ export default function Archive() {
             </div>
           </div>
 
+          <div className="flex items-center gap-2">
+            <Filter className="h-4 w-4 text-slate-500" />
+            {ruleFilters.map((rf) => (
+              <button
+                key={rf.value}
+                onClick={() => setRuleFilter(rf.value)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  ruleFilter === rf.value
+                    ? "bg-amber-500 text-slate-900"
+                    : "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                }`}
+              >
+                {rf.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {validityFilters.map((vf) => (
+              <button
+                key={vf.value}
+                onClick={() => setValidityFilter(vf.value)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  validityFilter === vf.value
+                    ? vf.value === "valid"
+                      ? "bg-emerald-500 text-slate-900"
+                      : vf.value === "invalid"
+                        ? "bg-red-500 text-white"
+                        : "bg-amber-500 text-slate-900"
+                    : "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                }`}
+              >
+                {vf.label}
+              </button>
+            ))}
+          </div>
+
           {allTags.length > 0 && (
             <div className="flex items-center gap-2">
               <Tag className="h-4 w-4 text-slate-500" />
@@ -163,25 +237,33 @@ export default function Archive() {
               const winner = getWinner(topic.id);
               const voteCount = getVoteCount(topic.id);
               const project = getProject(topic.projectId);
+              const validity = getVoteValidity(topic.id);
+              const isCopied = copiedId === topic.id;
+              const ruleLabel = topic.rule.type === "single"
+                ? "单选"
+                : topic.rule.type === "multiple"
+                  ? "多选"
+                  : "排序投票";
               return (
-                <Link
+                <div
                   key={topic.id}
-                  to={`/vote/${topic.id}`}
                   className="block rounded-xl border border-slate-700/50 bg-slate-800/60 p-5 transition hover:border-slate-600 hover:bg-slate-800"
                 >
-                  <div className="flex items-start justify-between">
-                    <div className="flex-1">
-                      <h3 className="font-outfit text-lg font-bold text-white">
-                        {topic.title}
-                      </h3>
-                      <p className="mt-1 text-sm text-slate-400 line-clamp-1">
-                        {topic.description}
-                      </p>
+                  <Link to={`/vote/${topic.id}`}>
+                    <div className="flex items-start justify-between">
+                      <div className="flex-1">
+                        <h3 className="font-outfit text-lg font-bold text-white">
+                          {topic.title}
+                        </h3>
+                        <p className="mt-1 text-sm text-slate-400 line-clamp-1">
+                          {topic.description}
+                        </p>
+                      </div>
+                      <span className="ml-3 flex-shrink-0 rounded-full bg-slate-700/50 px-2.5 py-0.5 text-xs text-slate-400">
+                        已截止
+                      </span>
                     </div>
-                    <span className="ml-3 flex-shrink-0 rounded-full bg-slate-700/50 px-2.5 py-0.5 text-xs text-slate-400">
-                      已截止
-                    </span>
-                  </div>
+                  </Link>
 
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     {project && (
@@ -203,13 +285,20 @@ export default function Archive() {
                         {tag}
                       </span>
                     ))}
-                    <span className="text-xs text-slate-500">
-                      {topic.rule.type === "single"
-                        ? "单选"
-                        : topic.rule.type === "multiple"
-                          ? "多选"
-                          : "排序投票"}
+                    <span className="rounded-full bg-slate-700/80 px-2.5 py-0.5 text-xs font-medium text-slate-300">
+                      {ruleLabel}
                     </span>
+                    {validity.overallValid ? (
+                      <span className="flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-medium text-emerald-400">
+                        <CheckCircle className="h-3 w-3" />
+                        有效
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1 rounded-full bg-red-500/20 px-2.5 py-0.5 text-xs font-medium text-red-400">
+                        <XCircle className="h-3 w-3" />
+                        无效
+                      </span>
+                    )}
                   </div>
 
                   <div className="mt-3 flex items-center justify-between border-t border-slate-700/50 pt-3">
@@ -223,14 +312,33 @@ export default function Archive() {
                       </span>
                       <span>{voteCount} 人参与</span>
                     </div>
-                    {winner && winner.score > 0 && (
-                      <div className="flex items-center gap-1.5 text-xs text-amber-400">
-                        <Trophy className="h-3.5 w-3.5" />
-                        <span className="font-medium">{winner.text}</span>
-                      </div>
-                    )}
+                    <div className="flex items-center gap-3">
+                      {winner && winner.score > 0 && (
+                        <div className="flex items-center gap-1.5 text-xs text-amber-400">
+                          <Trophy className="h-3.5 w-3.5" />
+                          <span className="font-medium">{winner.text}</span>
+                        </div>
+                      )}
+                      {isCopied ? (
+                        <span className="flex items-center gap-1 text-xs font-medium text-emerald-400">
+                          <CheckCircle className="h-3.5 w-3.5" />
+                          已复制为草稿
+                        </span>
+                      ) : (
+                        <button
+                          onClick={(e) => {
+                            e.preventDefault();
+                            handleDuplicate(topic.id);
+                          }}
+                          className="flex items-center gap-1 text-xs font-medium text-slate-400 transition-colors hover:text-amber-400"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          复制为草稿
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </Link>
+                </div>
               );
             })}
           </div>
