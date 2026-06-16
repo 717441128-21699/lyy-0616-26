@@ -222,6 +222,17 @@ interface AppState {
   hasNewOptionsSinceVote: (topicId: string, voterId: string) => boolean;
   getMyNotifications: () => Notification[];
   getUnreadCount: () => number;
+  getTopicVoterDetails: (topicId: string) => {
+    totalVoters: number;
+    totalWeight: number;
+    ballots: (Ballot & { member?: Member })[];
+    optionsBreakdown: {
+      optionId: string;
+      optionText: string;
+      voters: { voterId: string; voterName: string; weight: number; rank?: number }[];
+    }[];
+  } | null;
+  exportReport: (topicId: string) => string;
 }
 
 function computeTopicResults(topic: VoteTopic, ballots: Ballot[]): VoteResult[] {
@@ -443,6 +454,113 @@ export const useStore = create<AppState>()(
         return notifications.filter(
           (n) => n.recipientId === currentUserId && !n.read
         ).length;
+      },
+
+      getTopicVoterDetails: (topicId) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === topicId);
+        if (!topic) return null;
+        const topicBallots = state.ballots.filter((b) => b.topicId === topicId);
+        const totalWeight = topicBallots.reduce((s, b) => s + b.weight, 0);
+        const ballotsWithMember = topicBallots.map((b) => ({
+          ...b,
+          member: state.members.find((m) => m.id === b.voterId),
+        }));
+        const optionsBreakdown = topic.options.map((opt) => {
+          const voters: { voterId: string; voterName: string; weight: number; rank?: number }[] = [];
+          for (const b of topicBallots) {
+            if (topic.rule.type === "ranked" && b.rankings) {
+              const rank = b.rankings[opt.id];
+              if (rank !== undefined) {
+                voters.push({
+                  voterId: b.voterId,
+                  voterName: b.voterName,
+                  weight: b.weight,
+                  rank,
+                });
+              }
+            } else {
+              if (b.choices.includes(opt.id)) {
+                voters.push({
+                  voterId: b.voterId,
+                  voterName: b.voterName,
+                  weight: b.weight,
+                });
+              }
+            }
+          }
+          voters.sort((a, b) => b.weight - a.weight);
+          return {
+            optionId: opt.id,
+            optionText: opt.text,
+            voters,
+          };
+        });
+        return {
+          totalVoters: topicBallots.length,
+          totalWeight,
+          ballots: ballotsWithMember,
+          optionsBreakdown,
+        };
+      },
+
+      exportReport: (topicId) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === topicId);
+        if (!topic) return "";
+        const results = computeTopicResults(topic, state.ballots);
+        const details = state.ballots.filter((b) => b.topicId === topicId);
+        const comments = state.comments
+          .filter((c) => c.topicId === topicId && !c.parentId)
+          .slice(0, 5)
+          .map((c) => `${c.authorName}: ${c.content}`)
+          .join("\n  ");
+        const project = state.projects.find((p) => p.id === topic.projectId);
+
+        const ruleText =
+          topic.rule.type === "single"
+            ? "单选"
+            : topic.rule.type === "multiple"
+              ? `多选（最多${topic.rule.maxChoices}项）`
+              : "排序投票（Borda计数）";
+        const visibilityText = topic.visibility === "public" ? "公开票" : "匿名票";
+
+        const rankingText = results
+          .map((r, i) => `  ${i + 1}. ${r.optionText}  —  ${r.percentage.toFixed(1)}% （加权票 ${r.totalWeightedVotes}，共 ${r.voteCount} 人）`)
+          .join("\n");
+
+        const attachmentsText = topic.attachments.length
+          ? topic.attachments.map((a) => `  - ${a.name}  (${a.url})`).join("\n")
+          : "  （无）";
+
+        const report = `=== VoteFlow 投票结果报告 ===
+
+议题：${topic.title}
+项目：${project?.name ?? "未分类"}
+标签：${topic.tags.join("、") || "无"}
+发起人：${state.members.find((m) => m.id === topic.createdBy)?.name ?? topic.createdBy}
+截止时间：${new Date(topic.deadline).toLocaleString("zh-CN")}
+
+【投票规则】
+类型：${ruleText}
+可见性：${visibilityText}
+参与人数：${details.length} / ${topic.weights.length}
+总权重：${details.reduce((s, b) => s + b.weight, 0)}
+参与率：${((details.length / topic.weights.length) * 100).toFixed(1)}%
+
+【说明文件】
+${attachmentsText}
+
+【最终排名】
+${rankingText}
+
+【评论摘要（最近5条）】
+  ${comments || "（暂无评论）"}
+
+---
+报告由 VoteFlow 自动生成
+`;
+        return report;
       },
     }),
     {

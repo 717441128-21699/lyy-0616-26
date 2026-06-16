@@ -1,8 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useStore } from "@/store/index";
 import type { VoteResult, VoteTopic, Ballot } from "@/types";
-import ResultChart from "@/components/ResultChart";
+import ResultDashboard from "@/components/ResultDashboard";
 import CommentSection from "@/components/CommentSection";
 import ProgressBar from "@/components/ProgressBar";
 import StatusBadge from "@/components/StatusBadge";
@@ -12,6 +12,8 @@ import {
   Eye,
   EyeOff,
   FileDown,
+  Download,
+  MessageSquare,
   GripVertical,
   Check,
   Vote,
@@ -138,11 +140,15 @@ export default function VoteDetail() {
     projects,
     hasNewOptionsSinceVote,
     closeExpiredTopics,
+    exportReport,
+    comments,
+    getTopicResults,
   } = useStore();
 
   const topic = voteTopics.find((t) => t.id === id);
 
   const [now, setNow] = useState(Date.now());
+  const nowRef = useRef(Date.now());
   const [selectedChoices, setSelectedChoices] = useState<string[]>(
     []
   );
@@ -151,9 +157,23 @@ export default function VoteDetail() {
   const [showAppendInput, setShowAppendInput] = useState(false);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => {
+      const t = Date.now();
+      setNow(t);
+      nowRef.current = t;
+    }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!topic) return;
+    const checkClose = setInterval(() => {
+      if (topic.deadline <= Date.now() && topic.status === "active") {
+        closeExpiredTopics();
+      }
+    }, 1000);
+    return () => clearInterval(checkClose);
+  }, [topic, closeExpiredTopics]);
 
   useEffect(() => {
     if (topic) {
@@ -187,8 +207,11 @@ export default function VoteDetail() {
   );
   const hasVoted = !!userBallot;
   const isActive = topic.status === "active";
-  const isClosed = topic.status === "closed" || topic.deadline <= Date.now();
+  const isClosed = topic.status === "closed" || topic.deadline <= nowRef.current;
   const currentMember = members.find((m) => m.id === currentUserId);
+
+  const topicComments = comments.filter((c) => c.topicId === topic.id);
+  const commentCount = topicComments.length;
   const userWeight =
     topic.weights.find((w) => w.memberId === currentUserId)?.weight ?? 1;
 
@@ -281,6 +304,20 @@ export default function VoteDetail() {
     setShowAppendInput(false);
   };
 
+  const handleExport = () => {
+    const report = exportReport(topic.id);
+    const blob = new Blob([report], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const safeTitle = topic.title.replace(/[\\/:*?"<>|\s]/g, "_");
+    a.download = `投票结果_${safeTitle}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const showResults = topic.status === "closed" || topic.visibility === "public";
 
   const optionTextMap = new Map(
@@ -339,6 +376,10 @@ export default function VoteDetail() {
                 <EyeOff className="h-4 w-4" /> 匿名
               </>
             )}
+          </span>
+          <span className="flex items-center gap-1">
+            <MessageSquare className="h-4 w-4" />
+            {commentCount} 条评论
           </span>
         </div>
 
@@ -574,17 +615,29 @@ export default function VoteDetail() {
 
         {showResults ? (
           <div className="mb-6 rounded-xl border border-slate-700 bg-slate-800/60 p-5">
-            <h3
-              className="mb-4 text-lg font-bold"
-              style={{ fontFamily: "'Outfit', sans-serif" }}
-            >
-              投票结果
-            </h3>
-            <ResultChart
+            <div className="mb-4 flex items-center justify-between">
+              <h3
+                className="text-lg font-bold"
+                style={{ fontFamily: "'Outfit', sans-serif" }}
+              >
+                投票结果
+              </h3>
+              {isClosed && (
+                <button
+                  onClick={handleExport}
+                  className="flex items-center gap-1.5 rounded-lg border border-slate-600 px-3 py-1.5 text-sm text-slate-300 transition hover:bg-slate-700 hover:text-white"
+                >
+                  <Download className="h-4 w-4" />
+                  导出报告
+                </button>
+              )}
+            </div>
+            <ResultDashboard
+              topicId={topic.id}
               results={results}
               visibility={topic.visibility}
               isClosed={isClosed}
-              totalVoters={totalVoters}
+              totalMembers={topic.weights.length}
               votedCount={votedCount}
             />
           </div>
