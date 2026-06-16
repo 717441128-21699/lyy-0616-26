@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useStore } from "@/store/index";
-import type { VoteRule, Visibility, WeightConfig, VoteTopic } from "@/types";
+import type { VoteRule, Visibility, WeightConfig, VoteTopic, Attachment } from "@/types";
 import {
   ChevronLeft,
   ChevronRight,
@@ -17,8 +17,12 @@ import {
   Clock,
   User,
   ToggleLeft,
+  File,
+  Link,
+  Upload,
 } from "lucide-react";
 import { format } from "date-fns";
+import { cn } from "@/lib/utils";
 
 const STEPS = ["基本信息", "选项设置", "规则配置", "确认发布"];
 const STEP_ICONS = [FileText, Vote, Settings, CheckCircle];
@@ -45,6 +49,15 @@ export default function CreateVote() {
     members.map((m) => ({ memberId: m.id, name: m.name, weight: m.defaultWeight }))
   );
   const [deadline, setDeadline] = useState("");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [linkName, setLinkName] = useState("");
+
+  const formatSize = (size: number): string => {
+    if (size < 1024) return "0 KB";
+    if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+    return `${Math.round(size / (1024 * 1024))} MB`;
+  };
 
   const validOptions = useMemo(
     () => options.filter((o) => o.text.trim()),
@@ -68,6 +81,43 @@ export default function CreateVote() {
   };
 
   const removeTag = (t: string) => setTags(tags.filter((tag) => tag !== t));
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      setAttachments([
+        ...attachments,
+        {
+          id: crypto.randomUUID(),
+          name: file.name,
+          url: dataUrl,
+          size: file.size,
+          type: file.type,
+        },
+      ]);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const handleAddLink = () => {
+    const name = linkName.trim();
+    const url = linkUrl.trim();
+    if (name && url) {
+      setAttachments([
+        ...attachments,
+        { id: crypto.randomUUID(), name, url, size: 0, type: "link" },
+      ]);
+      setLinkName("");
+      setLinkUrl("");
+    }
+  };
+
+  const removeAttachment = (id: string) =>
+    setAttachments(attachments.filter((a) => a.id !== id));
 
   const addOptionField = () =>
     setOptions([...options, { id: crypto.randomUUID(), text: "" }]);
@@ -106,7 +156,7 @@ export default function CreateVote() {
     createdBy: currentUserId,
     projectId,
     tags,
-    attachments: [],
+    attachments,
     status,
     allowAppend,
   });
@@ -256,6 +306,80 @@ export default function CreateVote() {
                     ))}
                   </div>
                 )}
+              </div>
+              <div>
+                <label className="mb-1 block text-sm text-slate-400">
+                  附件材料
+                </label>
+                {attachments.length > 0 && (
+                  <div className="mb-3 flex flex-wrap gap-2">
+                    {attachments.map((a) => (
+                      <span
+                        key={a.id}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm",
+                          a.type === "link"
+                            ? "bg-sky-500/20 text-sky-400"
+                            : "bg-slate-700 text-slate-300"
+                        )}
+                      >
+                        {a.type === "link" ? (
+                          <Link className="h-3.5 w-3.5" />
+                        ) : (
+                          <File className="h-3.5 w-3.5" />
+                        )}
+                        <span className="max-w-[160px] truncate">{a.name}</span>
+                        {a.type !== "link" && (
+                          <span className="text-xs text-slate-400">
+                            {formatSize(a.size)}
+                          </span>
+                        )}
+                        <button
+                          onClick={() => removeAttachment(a.id)}
+                          className="ml-0.5"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      value={linkName}
+                      onChange={(e) => setLinkName(e.target.value)}
+                      placeholder="文件名"
+                      className="flex-1 rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white placeholder-slate-500 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500/50"
+                    />
+                    <input
+                      value={linkUrl}
+                      onChange={(e) => setLinkUrl(e.target.value)}
+                      placeholder="文件链接/URL"
+                      className="flex-1 rounded-lg border border-slate-600 bg-slate-700 px-4 py-2.5 text-white placeholder-slate-500 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500/50"
+                    />
+                    <button
+                      onClick={handleAddLink}
+                      className="rounded-lg bg-amber-500/20 px-4 py-2 text-sm text-amber-400 transition hover:bg-amber-500/30"
+                    >
+                      添加
+                    </button>
+                  </div>
+                  <div>
+                    <input
+                      type="file"
+                      onChange={handleFileUpload}
+                      className="hidden"
+                      id="file-upload"
+                    />
+                    <label
+                      htmlFor="file-upload"
+                      className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-600 px-4 py-2.5 text-sm text-slate-400 transition hover:border-amber-500 hover:text-amber-400"
+                    >
+                      <Upload className="h-4 w-4" /> 上传文件
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -523,6 +647,10 @@ export default function CreateVote() {
                     ))}
                   </div>
                 )}
+                <div>
+                  <span className="text-sm text-slate-400">附件：</span>
+                  <span className="text-white">{attachments.length} 个</span>
+                </div>
                 <div>
                   <span className="text-sm text-slate-400">选项：</span>
                   <span className="text-white">

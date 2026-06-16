@@ -24,6 +24,7 @@ export interface Attachment {
   name: string;
   url: string;
   size: number;
+  type?: string;
 }
 
 export interface VoteTopic {
@@ -90,6 +91,7 @@ export interface VoteResult {
 export interface Notification {
   id: string;
   topicId: string;
+  recipientId: string;
   type: "new_vote" | "reminder" | "option_appended" | "vote_closed";
   message: string;
   createdAt: number;

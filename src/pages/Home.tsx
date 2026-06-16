@@ -1,6 +1,6 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { Vote, Clock, CheckCircle, Plus, Filter, Tag } from "lucide-react";
+import { Vote, Clock, CheckCircle, Plus, Filter, Tag, PlusCircle } from "lucide-react";
 import { useStore } from "@/store/index";
 import VoteCard from "@/components/VoteCard";
 
@@ -14,10 +14,20 @@ const statusMap: Record<StatusFilter, string[]> = {
 };
 
 export default function Home() {
-  const { voteTopics, ballots, members, projects, currentUserId } = useStore();
+  const { voteTopics, ballots, members, projects, currentUserId, closeExpiredTopics } = useStore();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("全部");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    closeExpiredTopics();
+    const interval = setInterval(() => {
+      closeExpiredTopics();
+      setTick((t) => t + 1);
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [closeExpiredTopics]);
 
   const activeCount = voteTopics.filter((t) => t.status === "active").length;
   const pendingForMe = voteTopics.filter(
@@ -160,14 +170,26 @@ export default function Home() {
 
         {filteredTopics.length > 0 ? (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {filteredTopics.map((topic) => (
-              <VoteCard
-                key={topic.id}
-                topic={topic}
-                votedCount={getVotedCount(topic.id)}
-                totalMembers={members.length}
-              />
-            ))}
+            {filteredTopics.map((topic) => {
+              const hasNewOpts = useStore
+                .getState()
+                .hasNewOptionsSinceVote(topic.id, currentUserId);
+              return (
+                <div key={topic.id} className="relative">
+                  {hasNewOpts && (
+                    <span className="absolute top-3 right-3 z-10 inline-flex items-center gap-1 rounded-full bg-amber-500/90 px-2 py-0.5 text-xs font-bold text-slate-900">
+                      <PlusCircle className="h-3 w-3" />
+                      有新选项
+                    </span>
+                  )}
+                  <VoteCard
+                    topic={topic}
+                    votedCount={getVotedCount(topic.id)}
+                    totalMembers={members.length}
+                  />
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center py-20">

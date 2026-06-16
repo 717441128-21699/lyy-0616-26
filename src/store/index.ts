@@ -6,6 +6,10 @@ import type {
   Comment,
   Project,
   Member,
+  Notification,
+  Attachment,
+  VoteResult,
+  VoteOption,
 } from "@/types";
 
 const now = Date.now();
@@ -44,7 +48,9 @@ const initialTopics: VoteTopic[] = [
     createdBy: "m1",
     projectId: "p1",
     tags: ["产品", "优先级"],
-    attachments: [],
+    attachments: [
+      { id: "att1", name: "Q3产品规划.pdf", url: "#", size: 2048000, type: "pdf" },
+    ],
     status: "active",
     allowAppend: true,
   },
@@ -180,41 +186,274 @@ const initialComments: Comment[] = [
   },
 ];
 
+const initialNotifications: Notification[] = [
+  {
+    id: "n1",
+    topicId: "t1",
+    recipientId: "m2",
+    type: "new_vote",
+    message: "张明发起了新投票：Q3产品优先级投票",
+    createdAt: now - 3600000,
+    read: false,
+  },
+];
+
 interface AppState {
   voteTopics: VoteTopic[];
   ballots: Ballot[];
   comments: Comment[];
   projects: Project[];
   members: Member[];
+  notifications: Notification[];
   currentUserId: string;
   addComment: (comment: Comment) => void;
   addBallot: (ballot: Ballot) => void;
+  removeBallot: (topicId: string, voterId: string) => void;
   addTopic: (topic: VoteTopic) => void;
   updateTopic: (id: string, updates: Partial<VoteTopic>) => void;
+  closeExpiredTopics: () => { closedIds: string[] };
+  addOption: (topicId: string, option: VoteOption) => void;
+  addNotification: (notification: Notification) => void;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  addAttachment: (topicId: string, attachment: Attachment) => void;
+  removeAttachment: (topicId: string, attachmentId: string) => void;
+  getTopicResults: (topicId: string) => VoteResult[];
+  hasNewOptionsSinceVote: (topicId: string, voterId: string) => boolean;
+  getMyNotifications: () => Notification[];
+  getUnreadCount: () => number;
+}
+
+function computeTopicResults(topic: VoteTopic, ballots: Ballot[]): VoteResult[] {
+  const topicBallots = ballots.filter((b) => b.topicId === topic.id);
+  const optionCount = topic.options.length;
+
+  const results = topic.options.map((option) => {
+    let totalWeightedVotes = 0;
+    let voteCount = 0;
+
+    for (const ballot of topicBallots) {
+      if (topic.rule.type === "ranked" && ballot.rankings) {
+        const rank = ballot.rankings[option.id];
+        if (rank !== undefined) {
+          totalWeightedVotes += (optionCount - rank + 1) * ballot.weight;
+          voteCount += 1;
+        }
+      } else {
+        if (ballot.choices.includes(option.id)) {
+          totalWeightedVotes += ballot.weight;
+          voteCount += 1;
+        }
+      }
+    }
+
+    return {
+      optionId: option.id,
+      optionText: option.text,
+      totalWeightedVotes,
+      voteCount,
+      percentage: 0,
+    };
+  });
+
+  const totalWeight = results.reduce((s, r) => s + r.totalWeightedVotes, 0);
+  const withPct = results.map((r) => ({
+    ...r,
+    percentage: totalWeight > 0 ? (r.totalWeightedVotes / totalWeight) * 100 : 0,
+  }));
+  withPct.sort((a, b) => b.totalWeightedVotes - a.totalWeightedVotes);
+  return withPct.map((r, i) => ({ ...r, rank: i + 1 }));
 }
 
 export const useStore = create<AppState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       voteTopics: initialTopics,
       ballots: initialBallots,
       comments: initialComments,
       projects: initialProjects,
       members: initialMembers,
+      notifications: initialNotifications,
       currentUserId: "m1",
+
       addComment: (comment) =>
         set((state) => ({ comments: [...state.comments, comment] })),
+
       addBallot: (ballot) =>
         set((state) => ({ ballots: [...state.ballots, ballot] })),
-      addTopic: (topic) =>
-        set((state) => ({ voteTopics: [...state.voteTopics, topic] })),
+
+      removeBallot: (topicId, voterId) =>
+        set((state) => ({
+          ballots: state.ballots.filter(
+            (b) => !(b.topicId === topicId && b.voterId === voterId)
+          ),
+        })),
+
+      addTopic: (topic) => {
+        const { members, currentUserId, addNotification } = get();
+        const newNotifs: Notification[] = members
+          .filter((m) => m.id !== currentUserId && m.id !== topic.createdBy)
+          .map((m) => ({
+            id: `n-${Date.now()}-${m.id}`,
+            topicId: topic.id,
+            recipientId: m.id,
+            type: "new_vote",
+            message: `有新投票需要您参与：${topic.title}`,
+            createdAt: Date.now(),
+            read: false,
+          }));
+        set((state) => ({
+          voteTopics: [...state.voteTopics, topic],
+          notifications: [...state.notifications, ...newNotifs],
+        }));
+      },
+
       updateTopic: (id, updates) =>
         set((state) => ({
           voteTopics: state.voteTopics.map((t) =>
             t.id === id ? { ...t, ...updates } : t
           ),
         })),
+
+      closeExpiredTopics: () => {
+        const state = get();
+        const nowTime = Date.now();
+        const newlyClosed: VoteTopic[] = [];
+        const updatedTopics = state.voteTopics.map((t) => {
+          if (t.status === "active" && t.deadline <= nowTime) {
+            newlyClosed.push(t);
+            return { ...t, status: "closed" as const };
+          }
+          return t;
+        });
+        if (newlyClosed.length === 0) {
+          return { closedIds: [] };
+        }
+        const newNotifs: Notification[] = newlyClosed.flatMap((topic) => {
+          return topic.weights.map((w) => ({
+            id: `n-close-${topic.id}-${w.memberId}`,
+            topicId: topic.id,
+            recipientId: w.memberId,
+            type: "vote_closed" as const,
+            message: `投票已截止：${topic.title}`,
+            createdAt: nowTime,
+            read: false,
+          }));
+        });
+        set({
+          voteTopics: updatedTopics,
+          notifications: [...state.notifications, ...newNotifs],
+        });
+        return { closedIds: newlyClosed.map((t) => t.id) };
+      },
+
+      addOption: (topicId, option) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === topicId);
+        if (!topic) return;
+        const votedMemberIds = new Set(
+          state.ballots.filter((b) => b.topicId === topicId).map((b) => b.voterId)
+        );
+        const newNotifs: Notification[] = Array.from(votedMemberIds).map(
+          (mid) => ({
+            id: `n-append-${topicId}-${mid}-${Date.now()}`,
+            topicId,
+            recipientId: mid,
+            type: "option_appended" as const,
+            message: `投票「${topic.title}」追加了新选项：${option.text}`,
+            createdAt: Date.now(),
+            read: false,
+          })
+        );
+        set((s) => ({
+          voteTopics: s.voteTopics.map((t) =>
+            t.id === topicId ? { ...t, options: [...t.options, option] } : t
+          ),
+          notifications: [...s.notifications, ...newNotifs],
+        }));
+      },
+
+      addNotification: (notification) =>
+        set((state) => ({
+          notifications: [...state.notifications, notification],
+        })),
+
+      markNotificationRead: (id) =>
+        set((state) => ({
+          notifications: state.notifications.map((n) =>
+            n.id === id ? { ...n, read: true } : n
+          ),
+        })),
+
+      markAllNotificationsRead: () =>
+        set((state) => ({
+          notifications: state.notifications.map((n) => ({ ...n, read: true })),
+        })),
+
+      addAttachment: (topicId, attachment) =>
+        set((state) => ({
+          voteTopics: state.voteTopics.map((t) =>
+            t.id === topicId
+              ? { ...t, attachments: [...t.attachments, attachment] }
+              : t
+          ),
+        })),
+
+      removeAttachment: (topicId, attachmentId) =>
+        set((state) => ({
+          voteTopics: state.voteTopics.map((t) =>
+            t.id === topicId
+              ? {
+                  ...t,
+                  attachments: t.attachments.filter((a) => a.id !== attachmentId),
+                }
+              : t
+          ),
+        })),
+
+      getTopicResults: (topicId) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === topicId);
+        if (!topic) return [];
+        return computeTopicResults(topic, state.ballots);
+      },
+
+      hasNewOptionsSinceVote: (topicId, voterId) => {
+        const state = get();
+        const topic = state.voteTopics.find((t) => t.id === topicId);
+        if (!topic) return false;
+        const ballot = state.ballots.find(
+          (b) => b.topicId === topicId && b.voterId === voterId
+        );
+        if (!ballot) return false;
+        return topic.options.some(
+          (o) => o.isAppended && o.addedAt > ballot.votedAt
+        );
+      },
+
+      getMyNotifications: () => {
+        const { notifications, currentUserId } = get();
+        return notifications
+          .filter((n) => n.recipientId === currentUserId)
+          .sort((a, b) => b.createdAt - a.createdAt);
+      },
+
+      getUnreadCount: () => {
+        const { notifications, currentUserId } = get();
+        return notifications.filter(
+          (n) => n.recipientId === currentUserId && !n.read
+        ).length;
+      },
     }),
-    { name: "voteflow-store" }
+    {
+      name: "voteflow-store",
+      version: 2,
+      migrate: (persistedState: unknown, version: number) => {
+        if (version < 2) {
+          return undefined as unknown as typeof persistedState;
+        }
+        return persistedState;
+      },
+    }
   )
 );

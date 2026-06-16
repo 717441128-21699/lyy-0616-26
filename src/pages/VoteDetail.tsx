@@ -19,6 +19,9 @@ import {
   Plus,
   X,
   RotateCcw,
+  Paperclip,
+  File,
+  Link,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns/formatDistanceToNow";
 import { zhCN } from "date-fns/locale/zh-CN";
@@ -127,10 +130,14 @@ export default function VoteDetail() {
     voteTopics,
     ballots,
     addBallot,
+    removeBallot,
     updateTopic,
+    addOption,
     currentUserId,
     members,
     projects,
+    hasNewOptionsSinceVote,
+    closeExpiredTopics,
   } = useStore();
 
   const topic = voteTopics.find((t) => t.id === id);
@@ -165,12 +172,22 @@ export default function VoteDetail() {
     );
   }
 
+  useEffect(() => {
+    closeExpiredTopics();
+  }, [closeExpiredTopics, id]);
+
+  const formatSize = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
   const userBallot = ballots.find(
     (b) => b.topicId === topic.id && b.voterId === currentUserId
   );
   const hasVoted = !!userBallot;
   const isActive = topic.status === "active";
-  const isClosed = topic.status === "closed";
+  const isClosed = topic.status === "closed" || topic.deadline <= Date.now();
   const currentMember = members.find((m) => m.id === currentUserId);
   const userWeight =
     topic.weights.find((w) => w.memberId === currentUserId)?.weight ?? 1;
@@ -192,13 +209,6 @@ export default function VoteDetail() {
   const seconds = Math.floor((remaining % 60000) / 1000);
 
   const results = computeResults(topic, ballots);
-
-  const appendedSinceVote =
-    hasVoted && isActive
-      ? topic.options.filter(
-          (o) => o.isAppended && userBallot && o.addedAt > userBallot.votedAt
-        )
-      : [];
 
   const toggleChoice = (optionId: string) => {
     if (topic.rule.type === "single") {
@@ -255,31 +265,23 @@ export default function VoteDetail() {
   };
 
   const handleWithdraw = () => {
-    useStore.setState((state) => ({
-      ballots: state.ballots.filter(
-        (b) =>
-          !(b.topicId === topic.id && b.voterId === currentUserId)
-      ),
-    }));
+    removeBallot(topic.id, currentUserId);
   };
 
   const handleAppendOption = () => {
     if (!appendInput.trim()) return;
-    const newOption = {
+    addOption(topic.id, {
       id: crypto.randomUUID(),
       text: appendInput.trim(),
       order: topic.options.length + 1,
       addedAt: Date.now(),
       isAppended: true,
-    };
-    updateTopic(topic.id, {
-      options: [...topic.options, newOption],
     });
     setAppendInput("");
     setShowAppendInput(false);
   };
 
-  const canShowResults = isClosed || (isActive && topic.visibility === "public");
+  const showResults = topic.status === "closed" || topic.visibility === "public";
 
   const optionTextMap = new Map(
     topic.options.map((o) => [o.id, o.text])
@@ -309,6 +311,15 @@ export default function VoteDetail() {
           <StatusBadge status={topic.status} />
         </div>
 
+        {hasNewOptionsSinceVote(topic.id, currentUserId) && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-sm text-amber-400">
+            <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+            <span>
+              新增选项提示：发起人追加了新选项，您可以撤回投票后重新投票
+            </span>
+          </div>
+        )}
+
         <div className="mb-4 flex items-center gap-4 text-sm text-slate-400">
           <span className="flex items-center gap-1">
             <Vote className="h-4 w-4" />
@@ -336,17 +347,34 @@ export default function VoteDetail() {
         )}
 
         {topic.attachments.length > 0 && (
-          <div className="mb-4 space-y-2">
-            {topic.attachments.map((a) => (
-              <a
-                key={a.id}
-                href={a.url}
-                className="flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-2 text-sm text-amber-400 transition hover:bg-slate-700"
-              >
-                <FileDown className="h-4 w-4" />
-                {a.name}
-              </a>
-            ))}
+          <div className="mb-4">
+            <div className="mb-2 flex items-center gap-2 text-sm text-slate-300">
+              <Paperclip className="h-4 w-4" />
+              <span className="font-medium">说明文件</span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {topic.attachments.map((a) => (
+                <a
+                  key={a.id}
+                  href={a.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-3 rounded-lg bg-slate-800 px-3 py-2.5 text-sm transition hover:bg-slate-700"
+                >
+                  {a.type === "link" ? (
+                    <Link className="h-4 w-4 flex-shrink-0 text-sky-400" />
+                  ) : (
+                    <File className="h-4 w-4 flex-shrink-0 text-amber-400" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-white">{a.name}</p>
+                    <p className="text-xs text-slate-400">
+                      {a.type === "link" ? "链接" : formatSize(a.size)}
+                    </p>
+                  </div>
+                </a>
+              ))}
+            </div>
           </div>
         )}
 
@@ -400,14 +428,7 @@ export default function VoteDetail() {
           </p>
         </div>
 
-        {appendedSinceVote.length > 0 && (
-          <div className="mb-4 flex items-center gap-2 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-4 py-3 text-sm text-yellow-400">
-            <AlertTriangle className="h-4 w-4 flex-shrink-0" />
-            <span>
-              新增选项提示：发起人追加了新选项，您可以撤回投票后重新投票
-            </span>
-          </div>
-        )}
+
 
         {isActive && !hasVoted && !isExpired && (
           <div className="mb-6">
@@ -551,7 +572,7 @@ export default function VoteDetail() {
           </div>
         )}
 
-        {canShowResults && (
+        {showResults ? (
           <div className="mb-6 rounded-xl border border-slate-700 bg-slate-800/60 p-5">
             <h3
               className="mb-4 text-lg font-bold"
@@ -566,6 +587,13 @@ export default function VoteDetail() {
               totalVoters={totalVoters}
               votedCount={votedCount}
             />
+          </div>
+        ) : (
+          <div className="mb-6 flex items-center justify-center rounded-xl border border-slate-700 bg-slate-800/60 p-5">
+            <div className="flex flex-col items-center gap-2 text-slate-400">
+              <EyeOff className="h-8 w-8 text-slate-500" />
+              <p className="text-sm">投票结果将在截止后公布</p>
+            </div>
           </div>
         )}
 

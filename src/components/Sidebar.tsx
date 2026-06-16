@@ -1,7 +1,18 @@
 import { cn } from "@/lib/utils";
 import { useStore } from "@/store/index";
-import { Home, PlusCircle, Archive, Settings, Vote } from "lucide-react";
+import {
+  Home,
+  PlusCircle,
+  Archive,
+  Settings,
+  Vote,
+  Bell,
+} from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
+
+interface SidebarProps {
+  onOpenNotifications: () => void;
+}
 
 const navItems = [
   { label: "投票大厅", icon: Home, path: "/" },
@@ -10,18 +21,33 @@ const navItems = [
   { label: "设置", icon: Settings, path: "/settings" },
 ];
 
-export default function Sidebar() {
+export default function Sidebar({ onOpenNotifications }: SidebarProps) {
   const location = useLocation();
-  const { currentUserId, members } = useStore();
+  const { currentUserId, members, getUnreadCount } = useStore();
   const currentMember = members.find((m) => m.id === currentUserId);
+  const unreadCount = getUnreadCount();
 
   return (
-    <aside className="flex h-screen w-64 flex-col bg-slate-900">
-      <div className="flex items-center gap-2 px-6 py-5">
-        <Vote className="h-7 w-7 text-amber-500" />
-        <h1 className="font-outfit text-xl font-bold text-white">
-          Vote<span className="text-amber-500">Flow</span>
-        </h1>
+    <aside className="flex h-screen w-64 flex-col bg-slate-900 border-r border-slate-800">
+      <div className="flex items-center justify-between px-6 py-5">
+        <div className="flex items-center gap-2">
+          <Vote className="h-7 w-7 text-amber-500" />
+          <h1 className="font-outfit text-xl font-bold text-white">
+            Vote<span className="text-amber-500">Flow</span>
+          </h1>
+        </div>
+        <button
+          onClick={onOpenNotifications}
+          className="relative rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+          title="通知中心"
+        >
+          <Bell className="h-5 w-5" />
+          {unreadCount > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-slate-900">
+              {unreadCount > 9 ? "9+" : unreadCount}
+            </span>
+          )}
+        </button>
       </div>
 
       <nav className="mt-2 flex-1 px-3">
